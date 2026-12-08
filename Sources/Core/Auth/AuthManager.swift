@@ -234,7 +234,7 @@ final class AuthManager {
         KeychainStore.saveActiveAccountId(activeAccountId)
     }
 
-    static func headerValue(for auth: AuthMethod) -> String {
+    nonisolated static func headerValue(for auth: AuthMethod) -> String {
         switch auth {
         case .oauth(let accessToken, _, _, _, _):
             return "Bearer \(accessToken)"

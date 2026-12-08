@@ -7,7 +7,6 @@ final class BackgroundSyncManager: NSObject, UNUserNotificationCenterDelegate, @
     static let taskIdentifier = "com.sny.aethermail.refresh"
     static let backgroundRefreshEnabledKey = "background_refresh_enabled"
 
-    private let oauthService = OAuthService()
     var onNotificationEmailTapped: (@MainActor (String) -> Void)?
 
     func registerTasks() {
@@ -88,7 +87,8 @@ final class BackgroundSyncManager: NSObject, UNUserNotificationCenterDelegate, @
             authHeader = AuthManager.headerValue(for: account.auth)
         case .oauth(let accessToken, let refreshToken, let expiresAt, let tokenEndpoint, let clientId):
             if let expiresAt, expiresAt.timeIntervalSinceNow < 120, let refreshToken {
-                if let refreshed = try? await oauthService.refreshToken(
+                let oauth = await OAuthService()
+                if let refreshed = try? await oauth.refreshToken(
                     tokenEndpoint: tokenEndpoint,
                     clientId: clientId,
                     refreshToken: refreshToken
