@@ -1,0 +1,267 @@
+import Foundation
+
+struct JMAPSession: Codable, Sendable {
+    let capabilities: [String: JSONValue]
+    let accounts: [String: JMAPAccountInfo]
+    let primaryAccounts: [String: String]
+    let username: String
+    let apiUrl: String
+    let downloadUrl: String
+    let uploadUrl: String
+    let eventSourceUrl: String
+    let state: String
+
+    var primaryMailAccountId: String? {
+        primaryAccounts["urn:ietf:params:jmap:mail"] ?? accounts.keys.first
+    }
+
+    var primaryAccount: JMAPAccountInfo? {
+        guard let id = primaryMailAccountId else { return nil }
+        return accounts[id]
+    }
+}
+
+struct JMAPAccountInfo: Codable, Sendable {
+    let name: String
+    let isPersonal: Bool?
+    let isReadOnly: Bool?
+}
+
+struct JMAPRequestPayload: Encodable, Sendable {
+    let using: [String]
+    let methodCalls: [[JSONValue]]
+}
+
+struct JMAPResponsePayload: Decodable, Sendable {
+    let methodResponses: [[JSONValue]]
+    let sessionState: String?
+}
+
+struct Mailbox: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let name: String
+    let parentId: String?
+    let role: String?
+    let sortOrder: Int?
+    let totalEmails: Int
+    let unreadEmails: Int
+    let totalThreads: Int?
+    let unreadThreads: Int?
+
+    var displayName: String {
+        switch role?.lowercased() {
+        case "inbox": return "收件箱"
+        case "sent": return "已发送"
+        case "drafts": return "草稿箱"
+        case "archive": return "归档"
+        case "junk": return "垃圾邮件"
+        case "trash": return "废纸篓"
+        case "important": return "重要邮件"
+        default: return name
+        }
+    }
+
+    var systemImage: String {
+        switch role?.lowercased() {
+        case "inbox": return "tray.fill"
+        case "sent": return "paperplane.fill"
+        case "drafts": return "doc.text.fill"
+        case "archive": return "archivebox.fill"
+        case "junk": return "exclamationmark.shield.fill"
+        case "trash": return "trash.fill"
+        case "important": return "bookmark.fill"
+        default: return "folder.fill"
+        }
+    }
+
+    var rolePriority: Int {
+        switch role?.lowercased() {
+        case "inbox": return 0
+        case "important": return 1
+        case "sent": return 2
+        case "drafts": return 3
+        case "archive": return 4
+        case "junk": return 5
+        case "trash": return 6
+        default: return 10
+        }
+    }
+}
+
+struct EmailAddress: Hashable, Codable, Sendable {
+    let name: String?
+    let email: String
+
+    var displayName: String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? email : trimmed
+    }
+
+    var formatted: String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? email : "\(trimmed) <\(email)>"
+    }
+
+    var initials: String {
+        let source = displayName
+        guard let first = source.first else { return "?" }
+        return String(first).uppercased()
+    }
+}
+
+struct EmailBodyPart: Hashable, Codable, Sendable {
+    let partId: String?
+    let blobId: String?
+    let size: Int?
+    let name: String?
+    let type: String?
+    let charset: String?
+    let disposition: String?
+}
+
+struct EmailBodyValue: Hashable, Codable, Sendable {
+    let value: String
+    let isEncodingProblem: Bool?
+    let isTruncated: Bool?
+}
+
+struct EmailSummary: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let threadId: String?
+    let mailboxIds: [String: Bool]
+    var keywords: [String: Bool]
+    let size: Int?
+    let receivedAt: String
+    let from: [EmailAddress]?
+    let to: [EmailAddress]?
+    let subject: String?
+    let preview: String?
+    let hasAttachment: Bool?
+
+    var isUnread: Bool {
+        keywords["$seen"] != true
+    }
+
+    var isFlagged: Bool {
+        keywords["$flagged"] == true
+    }
+
+    var isDraft: Bool {
+        keywords["$draft"] == true
+    }
+
+    var displaySender: String {
+        from?.first?.displayName ?? "未知发件人"
+    }
+
+    var senderInitials: String {
+        from?.first?.initials ?? "?"
+    }
+
+    var displaySubject: String {
+        let trimmed = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "(无主题)" : trimmed
+    }
+
+    var receivedDate: Date {
+        JMAPDateParser.parse(receivedAt) ?? .distantPast
+    }
+}
+
+struct EmailDetail: Identifiable, Codable, Sendable {
+    let id: String
+    let threadId: String?
+    let mailboxIds: [String: Bool]
+    var keywords: [String: Bool]
+    let size: Int?
+    let receivedAt: String
+    let sentAt: String?
+    let from: [EmailAddress]?
+    let to: [EmailAddress]?
+    let cc: [EmailAddress]?
+    let bcc: [EmailAddress]?
+    let replyTo: [EmailAddress]?
+    let subject: String?
+    let messageId: [String]?
+    let inReplyTo: [String]?
+    let references: [String]?
+    let htmlBody: [EmailBodyPart]?
+    let textBody: [EmailBodyPart]?
+    let bodyValues: [String: EmailBodyValue]?
+    let attachments: [EmailBodyPart]?
+
+    var isUnread: Bool {
+        keywords["$seen"] != true
+    }
+
+    var isFlagged: Bool {
+        keywords["$flagged"] == true
+    }
+
+    var displaySubject: String {
+        let trimmed = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "(无主题)" : trimmed
+    }
+
+    var displaySender: EmailAddress {
+        from?.first ?? EmailAddress(name: "未知发件人", email: "")
+    }
+
+    var receivedDate: Date {
+        JMAPDateParser.parse(receivedAt) ?? .distantPast
+    }
+
+    var bestHTMLBody: String? {
+        guard let htmlBody, let bodyValues else { return nil }
+        for part in htmlBody {
+            if let partId = part.partId, let value = bodyValues[partId]?.value, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    var bestTextBody: String? {
+        guard let textBody, let bodyValues else { return nil }
+        for part in textBody {
+            if let partId = part.partId, let value = bodyValues[partId]?.value, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+}
+
+struct Identity: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let name: String
+    let email: String
+    let mayDelete: Bool?
+
+    var displayTitle: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? email : "\(trimmed) <\(email)>"
+    }
+}
+
+enum JMAPDateParser {
+    private static let withFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let standard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parse(_ raw: String) -> Date? {
+        withFraction.date(from: raw) ?? standard.date(from: raw)
+    }
+
+    static func currentISO8601String() -> String {
+        standard.string(from: Date())
+    }
+}

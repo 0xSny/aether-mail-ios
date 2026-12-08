@@ -1,0 +1,17 @@
+{
+  "client_id": "https://0xSny.github.io/aether-mail-ios/oauth-client.json",
+  "client_name": "Aether Mail iOS",
+  "client_uri": "https://0xSny.github.io/aether-mail-ios/",
+  "logo_uri": "https://0xSny.github.io/aether-mail-ios/icon.png",
+  "redirect_uris": [
+    "aethermail://oauth/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none"
+}

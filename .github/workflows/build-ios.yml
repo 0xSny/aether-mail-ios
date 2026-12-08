@@ -1,0 +1,191 @@
+name: Build & Release Aether Mail iOS
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-and-release"
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    env:
+      APP_VERSION: "0.1.0"
+      BUILD_NUMBER: "100"
+      BUNDLE_ID: "com.sny.aethermail"
+      REPO_OWNER: "0xSny"
+      REPO_NAME: "aether-mail-ios"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App
+        run: |
+          xcodebuild \
+            -project AetherMail.xcodeproj \
+            -scheme AetherMail \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Verify App Bundle Contents
+        run: |
+          APP_DIR="build/Build/Products/Release-iphoneos/AetherMail.app"
+          ls -lh "$APP_DIR"
+          test -f "$APP_DIR/AetherMail" || { echo "Missing AetherMail binary"; exit 1; }
+          test -f "$APP_DIR/Info.plist" || { echo "Missing Info.plist"; exit 1; }
+          test -f "$APP_DIR/Assets.car" || { echo "Missing Assets.car"; exit 1; }
+          test -f "$APP_DIR/AppIcon60x60@2x.png" || { echo "Missing AppIcon60x60@2x.png"; exit 1; }
+
+      - name: Package IPA & Generate ESign Repo
+        run: |
+          mkdir -p dist/Payload pages
+          cp -R build/Build/Products/Release-iphoneos/AetherMail.app dist/Payload/
+          (cd dist && zip -r -y "AetherMail-${APP_VERSION}.ipa" Payload)
+
+          IPA_SIZE=$(wc -c < "dist/AetherMail-${APP_VERSION}.ipa" | tr -d ' ')
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
+          DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
+          RELEASE_NOTES="Aether Mail v${APP_VERSION}：纯原生 SwiftUI JMAP 客户端 MVP（支持 OAuth 2.0 PKCE + Basic Auth 登录、收件箱与文件夹切换、实时 SSE 同步、安全隔离 WKWebView 读信与外部图片拦截、回复/转发/发信）。"
+
+          cp Resources/icon.png pages/icon.png
+          cp Resources/oauth-client.json pages/oauth-client.json
+
+          python3 - <<PY
+          import json
+
+          app_entry = {
+              "name": "Aether Mail",
+              "bundleIdentifier": "${BUNDLE_ID}",
+              "developerName": "Sny",
+              "subtitle": "纯原生 SwiftUI JMAP 邮箱客户端",
+              "localizedDescription": "${RELEASE_NOTES}",
+              "iconURL": "${PAGES_BASE}/icon.png",
+              "tintColor": "#6366f1",
+              "version": "${APP_VERSION}",
+              "versionDate": "${BUILD_DATE}",
+              "downloadURL": "${DOWNLOAD_URL}",
+              "size": int("${IPA_SIZE}"),
+              "versions": [
+                  {
+                      "version": "${APP_VERSION}",
+                      "buildVersion": "${BUILD_NUMBER}",
+                      "date": "${BUILD_DATE}",
+                      "size": int("${IPA_SIZE}"),
+                      "minOSVersion": "17.0",
+                      "downloadURL": "${DOWNLOAD_URL}",
+                      "localizedDescription": "${RELEASE_NOTES}"
+                  }
+              ]
+          }
+
+          repo = {
+              "name": "Aether Mail iOS Repo",
+              "subtitle": "纯原生 SwiftUI JMAP 客户端",
+              "description": "Aether Mail v${APP_VERSION} 未签名 IPA 软件源（兼容全能签 ESign / 轻松签 / Feather / AltStore）",
+              "iconURL": "${PAGES_BASE}/icon.png",
+              "website": "${PAGES_BASE}/",
+              "apps": [app_entry],
+              "news": []
+          }
+
+          with open("pages/apps.json", "w", encoding="utf-8") as f:
+              json.dump(repo, f, ensure_ascii=False, indent=2)
+          PY
+
+          python3 -m json.tool pages/apps.json >/dev/null
+          python3 -m json.tool pages/oauth-client.json >/dev/null
+
+          cat > pages/index.html <<HTML
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Aether Mail iOS 软件源</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0b0f19; color: #e5e7eb; max-width: 680px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
+              .card { background: #121827; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 24px; }
+              code { background: #1a2236; padding: 3px 8px; border-radius: 6px; color: #38bdf8; word-break: break-all; }
+              a { color: #818cf8; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>Aether Mail iOS</h1>
+              <p>纯原生 SwiftUI + JMAP 邮箱客户端（v${APP_VERSION}）</p>
+              <p><strong>全能签 / ESign / AltStore 软件源地址：</strong><br><code>${PAGES_BASE}/apps.json</code></p>
+              <p><strong>直接下载未签名 IPA：</strong><br><a href="${DOWNLOAD_URL}">AetherMail-${APP_VERSION}.ipa</a></p>
+            </div>
+          </body>
+          </html>
+          HTML
+
+          ls -lh "dist/AetherMail-${APP_VERSION}.ipa" pages/apps.json pages/icon.png pages/oauth-client.json
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-mail-ios-v${{ env.APP_VERSION }}
+          path: |
+            dist/AetherMail-${{ env.APP_VERSION }}.ipa
+            pages/apps.json
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: Aether Mail v${{ env.APP_VERSION }} (Unsigned IPA)
+          body: |
+            Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
+            - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
+            - 支持 OAuth 2.0 + PKCE 与 HTTP Basic Auth 双通道登录
+            - 支持 JMAP 文件夹切换、邮件列表、安全 WKWebView 读信（禁 JS + 默认拦截外链图片）、回复/转发/发信及前台 SSE 实时推送
+          files: |
+            dist/AetherMail-${{ env.APP_VERSION }}.ipa
+            pages/apps.json
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+  deploy-pages:
+    needs: build-ios
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
