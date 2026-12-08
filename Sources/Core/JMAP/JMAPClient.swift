@@ -1,6 +1,6 @@
 import Foundation
 
-enum JMAPError: LocalizedError {
+enum JMAPError: LocalizedError, Equatable {
     case invalidURL
     case unauthorized
     case httpError(Int, String)
@@ -8,6 +8,8 @@ enum JMAPError: LocalizedError {
     case missingAccountId
     case methodError(String, String)
     case submissionRejected(String)
+    case cannotCalculateChanges
+    case attachmentTooLarge
 
     var errorDescription: String? {
         switch self {
@@ -25,11 +27,17 @@ enum JMAPError: LocalizedError {
             return "JMAP 调用 \(method) 失败：\(detail)"
         case .submissionRejected(let detail):
             return "邮件发送被服务器拒绝：\(detail)"
+        case .cannotCalculateChanges:
+            return "服务器无法计算增量变更，将执行全量同步"
+        case .attachmentTooLarge:
+            return "单个附件或总附件大小超过 50MB 限制"
         }
     }
 }
 
 final class JMAPClient {
+    static let maxAttachmentBytes = 50 * 1024 * 1024
+
     private let redirectDelegate = SameHostAuthRedirectDelegate()
     private let urlSession: URLSession
 
@@ -44,7 +52,7 @@ final class JMAPClient {
         self.refreshTokenHandler = refreshTokenHandler
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = 120
         self.urlSession = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
     }
 
@@ -96,7 +104,7 @@ final class JMAPClient {
         }
     }
 
-    func fetchMailboxes(session: JMAPSession) async throws -> [Mailbox] {
+    func fetchMailboxes(session: JMAPSession) async throws -> (mailboxes: [Mailbox], state: String?) {
         guard let accountId = session.primaryMailAccountId else {
             throw JMAPError.missingAccountId
         }
@@ -112,19 +120,32 @@ final class JMAPClient {
         )
         let response = try await execute(apiUrl: session.apiUrl, payload: payload)
         let args = try extractMethodArgs(from: response, expectedName: "Mailbox/get", callId: "mb0")
+        let state = args["state"]?.stringValue
         let listValue = args["list"] ?? .array([])
         let mailboxes: [Mailbox] = try decodeJSONValue(listValue)
-        return mailboxes.sorted { lhs, rhs in
-            if lhs.rolePriority != rhs.rolePriority {
-                return lhs.rolePriority < rhs.rolePriority
-            }
-            let lOrder = lhs.sortOrder ?? 999
-            let rOrder = rhs.sortOrder ?? 999
-            if lOrder != rOrder {
-                return lOrder < rOrder
-            }
-            return lhs.displayName.localizedCompare(rhs.displayName) == .orderedAscending
+        return (sortMailboxes(mailboxes), state)
+    }
+
+    func fetchMailboxChanges(session: JMAPSession, sinceState: String) async throws -> JMAPChangesResult {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
         }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Mailbox/changes"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "sinceState": .string(sinceState)
+                    ]),
+                    .string("mbc0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Mailbox/changes", callId: "mbc0")
+        return try decodeJSONValue(.object(args))
     }
 
     func queryEmails(
@@ -132,8 +153,9 @@ final class JMAPClient {
         mailboxId: String,
         searchText: String,
         position: Int,
-        limit: Int = 35
-    ) async throws -> (emails: [EmailSummary], total: Int) {
+        limit: Int = 35,
+        collapseThreads: Bool = true
+    ) async throws -> (emails: [EmailSummary], total: Int, state: String?, threadCounts: [String: Int]) {
         guard let accountId = session.primaryMailAccountId else {
             throw JMAPError.missingAccountId
         }
@@ -157,6 +179,7 @@ final class JMAPClient {
                         "sort": .array([
                             .object(["property": .string("receivedAt"), "isAscending": .bool(false)])
                         ]),
+                        "collapseThreads": .bool(collapseThreads),
                         "position": .int(position),
                         "limit": .int(limit),
                         "calculateTotal": .bool(true)
@@ -172,21 +195,21 @@ final class JMAPClient {
                             "name": .string("Email/query"),
                             "path": .string("/ids")
                         ]),
-                        "properties": .array([
-                            .string("id"),
-                            .string("threadId"),
-                            .string("mailboxIds"),
-                            .string("keywords"),
-                            .string("size"),
-                            .string("receivedAt"),
-                            .string("from"),
-                            .string("to"),
-                            .string("subject"),
-                            .string("preview"),
-                            .string("hasAttachment")
-                        ])
+                        "properties": Self.summaryProperties
                     ]),
                     .string("g0")
+                ],
+                [
+                    .string("Thread/get"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "#ids": .object([
+                            "resultOf": .string("g0"),
+                            "name": .string("Email/get"),
+                            "path": .string("/list/*/threadId")
+                        ])
+                    ]),
+                    .string("t0")
                 ]
             ]
         )
@@ -195,11 +218,71 @@ final class JMAPClient {
         let queryArgs = try extractMethodArgs(from: response, expectedName: "Email/query", callId: "q0")
         let getArgs = try extractMethodArgs(from: response, expectedName: "Email/get", callId: "g0")
 
+        var threadCounts: [String: Int] = [:]
+        if let threadArgs = try? extractMethodArgs(from: response, expectedName: "Thread/get", callId: "t0"),
+           let threadList = threadArgs["list"],
+           let threads: [JMAPThread] = try? decodeJSONValue(threadList) {
+            for thread in threads {
+                threadCounts[thread.id] = thread.emailIds.count
+            }
+        }
+
         let total = queryArgs["total"]?.intValue ?? 0
+        let state = getArgs["state"]?.stringValue
         let listValue = getArgs["list"] ?? .array([])
         let emails: [EmailSummary] = try decodeJSONValue(listValue)
         let sorted = emails.sorted { $0.receivedDate > $1.receivedDate }
-        return (sorted, total)
+        return (sorted, total, state, threadCounts)
+    }
+
+    func fetchEmailChanges(session: JMAPSession, sinceState: String, maxChanges: Int = 100) async throws -> JMAPChangesResult {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Email/changes"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "sinceState": .string(sinceState),
+                        "maxChanges": .int(maxChanges)
+                    ]),
+                    .string("ec0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/changes", callId: "ec0")
+        return try decodeJSONValue(.object(args))
+    }
+
+    func fetchEmailSummaries(session: JMAPSession, ids: [String]) async throws -> (emails: [EmailSummary], state: String?) {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        guard !ids.isEmpty else { return ([], nil) }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Email/get"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "ids": .array(ids.map(JSONValue.string)),
+                        "properties": Self.summaryProperties
+                    ]),
+                    .string("gs0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/get", callId: "gs0")
+        let state = args["state"]?.stringValue
+        let listValue = args["list"] ?? .array([])
+        let emails: [EmailSummary] = try decodeJSONValue(listValue)
+        return (emails, state)
     }
 
     func fetchEmailDetail(session: JMAPSession, id: String) async throws -> EmailDetail {
@@ -214,28 +297,7 @@ final class JMAPClient {
                     .object([
                         "accountId": .string(accountId),
                         "ids": .array([.string(id)]),
-                        "properties": .array([
-                            .string("id"),
-                            .string("threadId"),
-                            .string("mailboxIds"),
-                            .string("keywords"),
-                            .string("size"),
-                            .string("receivedAt"),
-                            .string("sentAt"),
-                            .string("from"),
-                            .string("to"),
-                            .string("cc"),
-                            .string("bcc"),
-                            .string("replyTo"),
-                            .string("subject"),
-                            .string("messageId"),
-                            .string("inReplyTo"),
-                            .string("references"),
-                            .string("htmlBody"),
-                            .string("textBody"),
-                            .string("bodyValues"),
-                            .string("attachments")
-                        ]),
+                        "properties": Self.detailProperties,
                         "fetchHTMLBodyValues": .bool(true),
                         "fetchTextBodyValues": .bool(true),
                         "maxBodyValueBytes": .int(2_000_000)
@@ -253,6 +315,46 @@ final class JMAPClient {
             throw JMAPError.methodError("Email/get", "未找到该邮件")
         }
         return detail
+    }
+
+    func fetchThreadEmails(session: JMAPSession, threadId: String) async throws -> [EmailDetail] {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Thread/get"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "ids": .array([.string(threadId)])
+                    ]),
+                    .string("th0")
+                ],
+                [
+                    .string("Email/get"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "#ids": .object([
+                            "resultOf": .string("th0"),
+                            "name": .string("Thread/get"),
+                            "path": .string("/list/*/emailIds")
+                        ]),
+                        "properties": Self.detailProperties,
+                        "fetchHTMLBodyValues": .bool(true),
+                        "fetchTextBodyValues": .bool(true),
+                        "maxBodyValueBytes": .int(2_000_000)
+                    ]),
+                    .string("ed0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/get", callId: "ed0")
+        let listValue = args["list"] ?? .array([])
+        let items: [EmailDetail] = try decodeJSONValue(listValue)
+        return items.sorted { $0.receivedDate < $1.receivedDate }
     }
 
     func setEmailKeyword(session: JMAPSession, id: String, keyword: String, value: Bool) async throws {
@@ -356,6 +458,146 @@ final class JMAPClient {
         return try decodeJSONValue(listValue)
     }
 
+    func uploadBlob(session: JMAPSession, data: Data, mimeType: String, allowRetry: Bool = true) async throws -> BlobUploadResponse {
+        guard data.count <= Self.maxAttachmentBytes else {
+            throw JMAPError.attachmentTooLarge
+        }
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let resolvedURLString = session.uploadUrl.replacingOccurrences(of: "{accountId}", with: accountId)
+        guard let url = URL(string: resolvedURLString) else {
+            throw JMAPError.invalidURL
+        }
+        guard let authHeader = await authHeaderProvider() else {
+            throw JMAPError.unauthorized
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        request.httpBody = data
+
+        let (respData, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw JMAPError.httpError(-1, "无效上传响应")
+        }
+        if http.statusCode == 401 {
+            if allowRetry, await refreshTokenHandler() {
+                return try await uploadBlob(session: session, data: data, mimeType: mimeType, allowRetry: false)
+            }
+            throw JMAPError.unauthorized
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let text = String(data: respData, encoding: .utf8) ?? ""
+            throw JMAPError.httpError(http.statusCode, text)
+        }
+        do {
+            return try JSONDecoder().decode(BlobUploadResponse.self, from: respData)
+        } catch {
+            throw JMAPError.decodingError(error.localizedDescription)
+        }
+    }
+
+    func downloadBlob(session: JMAPSession, blobId: String, name: String, type: String, allowRetry: Bool = true) async throws -> Data {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let encodedName = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "attachment"
+        let encodedType = type.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "application/octet-stream"
+        let resolvedURLString = session.downloadUrl
+            .replacingOccurrences(of: "{accountId}", with: accountId)
+            .replacingOccurrences(of: "{blobId}", with: blobId)
+            .replacingOccurrences(of: "{name}", with: encodedName)
+            .replacingOccurrences(of: "{type}", with: encodedType)
+
+        guard let url = URL(string: resolvedURLString) else {
+            throw JMAPError.invalidURL
+        }
+        guard let authHeader = await authHeaderProvider() else {
+            throw JMAPError.unauthorized
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw JMAPError.httpError(-1, "无效下载响应")
+        }
+        if http.statusCode == 401 {
+            if allowRetry, await refreshTokenHandler() {
+                return try await downloadBlob(session: session, blobId: blobId, name: name, type: type, allowRetry: false)
+            }
+            throw JMAPError.unauthorized
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw JMAPError.httpError(http.statusCode, "附件下载失败")
+        }
+        return data
+    }
+
+    func saveDraft(
+        session: JMAPSession,
+        existingDraftId: String?,
+        identity: Identity,
+        to: [EmailAddress],
+        cc: [EmailAddress],
+        bcc: [EmailAddress],
+        subject: String,
+        textBody: String,
+        attachments: [UploadedAttachment],
+        inReplyTo: [String]?,
+        references: [String]?,
+        draftsMailboxId: String
+    ) async throws -> String {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+
+        let emailObject = buildEmailObject(
+            mailboxId: draftsMailboxId,
+            fromEmail: identity.email,
+            fromName: identity.name,
+            to: to,
+            cc: cc,
+            bcc: bcc,
+            subject: subject,
+            textBody: textBody,
+            attachments: attachments,
+            inReplyTo: inReplyTo,
+            references: references
+        )
+
+        var setArgs: [String: JSONValue] = [
+            "accountId": .string(accountId),
+            "create": .object(["draft1": .object(emailObject)])
+        ]
+        if let existingDraftId {
+            setArgs["destroy"] = .array([.string(existingDraftId)])
+        }
+
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [.string("Email/set"), .object(setArgs), .string("dr0")]
+            ]
+        )
+
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "dr0")
+        if let notCreated = args["notCreated"]?.objectValue, !notCreated.isEmpty {
+            throw JMAPError.methodError("Email/set", "保存草稿失败")
+        }
+        if let createdId = args["created"]?.objectValue?["draft1"]?.objectValue?["id"]?.stringValue {
+            return createdId
+        }
+        throw JMAPError.methodError("Email/set", "未返回草稿 ID")
+    }
+
     func sendEmail(
         session: JMAPSession,
         identityId: String,
@@ -366,6 +608,8 @@ final class JMAPClient {
         bcc: [EmailAddress],
         subject: String,
         textBody: String,
+        attachments: [UploadedAttachment] = [],
+        existingDraftId: String? = nil,
         inReplyTo: [String]?,
         references: [String]?,
         draftsMailboxId: String,
@@ -375,8 +619,92 @@ final class JMAPClient {
             throw JMAPError.missingAccountId
         }
 
+        let emailObject = buildEmailObject(
+            mailboxId: draftsMailboxId,
+            fromEmail: fromEmail,
+            fromName: fromName,
+            to: to,
+            cc: cc,
+            bcc: bcc,
+            subject: subject,
+            textBody: textBody,
+            attachments: attachments,
+            inReplyTo: inReplyTo,
+            references: references
+        )
+
+        var emailSetArgs: [String: JSONValue] = [
+            "accountId": .string(accountId),
+            "create": .object([
+                "draft1": .object(emailObject)
+            ])
+        ]
+        if let existingDraftId {
+            emailSetArgs["destroy"] = .array([.string(existingDraftId)])
+        }
+
+        let payload = JMAPRequestPayload(
+            using: [
+                "urn:ietf:params:jmap:core",
+                "urn:ietf:params:jmap:mail",
+                "urn:ietf:params:jmap:submission"
+            ],
+            methodCalls: [
+                [
+                    .string("Email/set"),
+                    .object(emailSetArgs),
+                    .string("e0")
+                ],
+                [
+                    .string("EmailSubmission/set"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "create": .object([
+                            "sub1": .object([
+                                "identityId": .string(identityId),
+                                "emailId": .string("#draft1")
+                            ])
+                        ]),
+                        "onSuccessUpdateEmail": .object([
+                            "#sub1": .object([
+                                "mailboxIds/\(draftsMailboxId)": .null,
+                                "mailboxIds/\(sentMailboxId)": .bool(true),
+                                "keywords/$draft": .null
+                            ])
+                        ])
+                    ]),
+                    .string("s0")
+                ]
+            ]
+        )
+
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let emailArgs = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "e0")
+        if let notCreated = emailArgs["notCreated"]?.objectValue, !notCreated.isEmpty {
+            throw JMAPError.submissionRejected("创建邮件失败：\(notCreated)")
+        }
+
+        let subArgs = try extractMethodArgs(from: response, expectedName: "EmailSubmission/set", callId: "s0")
+        if let notCreated = subArgs["notCreated"]?.objectValue, !notCreated.isEmpty {
+            throw JMAPError.submissionRejected("投递队列拒绝：\(notCreated)")
+        }
+    }
+
+    private func buildEmailObject(
+        mailboxId: String,
+        fromEmail: String,
+        fromName: String,
+        to: [EmailAddress],
+        cc: [EmailAddress],
+        bcc: [EmailAddress],
+        subject: String,
+        textBody: String,
+        attachments: [UploadedAttachment],
+        inReplyTo: [String]?,
+        references: [String]?
+    ) -> [String: JSONValue] {
         var emailObject: [String: JSONValue] = [
-            "mailboxIds": .object([draftsMailboxId: .bool(true)]),
+            "mailboxIds": .object([mailboxId: .bool(true)]),
             "keywords": .object(["$draft": .bool(true), "$seen": .bool(true)]),
             "from": .array([addressJSON(EmailAddress(name: fromName.isEmpty ? nil : fromName, email: fromEmail))]),
             "to": .array(to.map(addressJSON)),
@@ -408,57 +736,18 @@ final class JMAPClient {
         if let references, !references.isEmpty {
             emailObject["references"] = .array(references.map(JSONValue.string))
         }
-
-        let payload = JMAPRequestPayload(
-            using: [
-                "urn:ietf:params:jmap:core",
-                "urn:ietf:params:jmap:mail",
-                "urn:ietf:params:jmap:submission"
-            ],
-            methodCalls: [
-                [
-                    .string("Email/set"),
-                    .object([
-                        "accountId": .string(accountId),
-                        "create": .object([
-                            "draft1": .object(emailObject)
-                        ])
-                    ]),
-                    .string("e0")
-                ],
-                [
-                    .string("EmailSubmission/set"),
-                    .object([
-                        "accountId": .string(accountId),
-                        "create": .object([
-                            "sub1": .object([
-                                "identityId": .string(identityId),
-                                "emailId": .string("#draft1")
-                            ])
-                        ]),
-                        "onSuccessUpdateEmail": .object([
-                            "#sub1": .object([
-                                "mailboxIds/\(draftsMailboxId)": .null,
-                                "mailboxIds/\(sentMailboxId)": .bool(true),
-                                "keywords/$draft": .null
-                            ])
-                        ])
-                    ]),
-                    .string("s0")
-                ]
-            ]
-        )
-
-        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
-        let emailArgs = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "e0")
-        if let notCreated = emailArgs["notCreated"]?.objectValue, !notCreated.isEmpty {
-            throw JMAPError.submissionRejected("创建草稿失败：\(notCreated)")
+        if !attachments.isEmpty {
+            emailObject["attachments"] = .array(attachments.map { att in
+                .object([
+                    "blobId": .string(att.blobId),
+                    "type": .string(att.mimeType),
+                    "name": .string(att.name),
+                    "size": .int(att.size),
+                    "disposition": .string("attachment")
+                ])
+            })
         }
-
-        let subArgs = try extractMethodArgs(from: response, expectedName: "EmailSubmission/set", callId: "s0")
-        if let notCreated = subArgs["notCreated"]?.objectValue, !notCreated.isEmpty {
-            throw JMAPError.submissionRejected("投递队列拒绝：\(notCreated)")
-        }
+        return emailObject
     }
 
     private func execute(apiUrl: String, payload: JMAPRequestPayload, allowRetry: Bool = true) async throws -> JMAPResponsePayload {
@@ -515,6 +804,9 @@ final class JMAPClient {
             }
             if name == "error" {
                 let errType = args["type"]?.stringValue ?? "unknown"
+                if errType == "cannotCalculateChanges" {
+                    throw JMAPError.cannotCalculateChanges
+                }
                 let errDesc = args["description"]?.stringValue ?? errType
                 throw JMAPError.methodError(expectedName, errDesc)
             }
@@ -543,4 +835,55 @@ final class JMAPClient {
         }
         return .object(obj)
     }
+
+    private func sortMailboxes(_ mailboxes: [Mailbox]) -> [Mailbox] {
+        mailboxes.sorted { lhs, rhs in
+            if lhs.rolePriority != rhs.rolePriority {
+                return lhs.rolePriority < rhs.rolePriority
+            }
+            let lOrder = lhs.sortOrder ?? 999
+            let rOrder = rhs.sortOrder ?? 999
+            if lOrder != rOrder {
+                return lOrder < rOrder
+            }
+            return lhs.displayName.localizedCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
+    private static let summaryProperties: JSONValue = .array([
+        .string("id"),
+        .string("threadId"),
+        .string("mailboxIds"),
+        .string("keywords"),
+        .string("size"),
+        .string("receivedAt"),
+        .string("from"),
+        .string("to"),
+        .string("subject"),
+        .string("preview"),
+        .string("hasAttachment")
+    ])
+
+    private static let detailProperties: JSONValue = .array([
+        .string("id"),
+        .string("threadId"),
+        .string("mailboxIds"),
+        .string("keywords"),
+        .string("size"),
+        .string("receivedAt"),
+        .string("sentAt"),
+        .string("from"),
+        .string("to"),
+        .string("cc"),
+        .string("bcc"),
+        .string("replyTo"),
+        .string("subject"),
+        .string("messageId"),
+        .string("inReplyTo"),
+        .string("references"),
+        .string("htmlBody"),
+        .string("textBody"),
+        .string("bodyValues"),
+        .string("attachments")
+    ])
 }

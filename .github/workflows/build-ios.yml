@@ -19,8 +19,8 @@ jobs:
   build-ios:
     runs-on: macos-15
     env:
-      APP_VERSION: "0.1.0"
-      BUILD_NUMBER: "100"
+      APP_VERSION: "0.2.0"
+      BUILD_NUMBER: "200"
       BUNDLE_ID: "com.sny.aethermail"
       REPO_OWNER: "0xSny"
       REPO_NAME: "aether-mail-ios"
@@ -72,7 +72,7 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
           DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
-          RELEASE_NOTES="Aether Mail v${APP_VERSION}：纯原生 SwiftUI JMAP 客户端 MVP（支持 OAuth 2.0 PKCE + Basic Auth 登录、收件箱与文件夹切换、实时 SSE 同步、安全隔离 WKWebView 读信与外部图片拦截、回复/转发/发信）。"
+          RELEASE_NOTES="Aether Mail v${APP_VERSION}：SQLite 离线缓存与 JMAP 游标增量同步、会话线程聚合、附件上传（≤50MB）与 QuickLook 预览、草稿保存与续写、Face ID 应用锁、BGAppRefreshTask 后台刷新与本地通知。"
 
           cp Resources/icon.png pages/icon.png
           cp Resources/oauth-client.json pages/oauth-client.json
@@ -165,8 +165,10 @@ jobs:
           body: |
             Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
             - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
-            - 支持 OAuth 2.0 + PKCE 与 HTTP Basic Auth 双通道登录
-            - 支持 JMAP 文件夹切换、邮件列表、安全 WKWebView 读信（禁 JS + 默认拦截外链图片）、回复/转发/发信及前台 SSE 实时推送
+            - 新增 SQLite 离线缓存与 JMAP `Email/changes` / `Mailbox/changes` 游标增量同步
+            - 新增会话线程聚合视图与邮件详情会话切换
+            - 新增附件上传（50MB 校验，支持相册与文件 App）及下载 + QuickLook 原位预览
+            - 新增草稿保存与继续编辑、Face ID / 密码应用锁、BGAppRefreshTask 后台刷新与本地通知角标
           files: |
             dist/AetherMail-${{ env.APP_VERSION }}.ipa
             pages/apps.json

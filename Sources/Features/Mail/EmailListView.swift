@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct EmailListView: View {
     @Environment(AppState.self) private var appState
@@ -35,7 +36,18 @@ struct EmailListView: View {
                 }
             } else {
                 List {
-                    if let error = appState.errorBanner {
+                    if appState.isOfflineMode {
+                        Section {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wifi.slash")
+                                    .foregroundStyle(.orange)
+                                Text("离线模式 · 当前显示本地缓存邮件")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .listRowBackground(AetherTheme.surface)
+                    } else if let error = appState.errorBanner {
                         Section {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -45,17 +57,20 @@ struct EmailListView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .listRowBackground(AetherTheme.surface)
                     }
 
                     ForEach(appState.emails) { email in
+                        let threadCount = email.threadId.flatMap { appState.threadCounts[$0] } ?? 1
                         Button {
                             selectedEmailId = email.id
                         } label: {
-                            EmailRowView(email: email)
+                            EmailRowView(email: email, threadCount: threadCount)
                         }
                         .listRowBackground(AetherTheme.background)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 Task {
                                     await appState.markRead(email.id, isRead: email.isUnread)
                                 }
@@ -65,6 +80,7 @@ struct EmailListView: View {
                             .tint(AetherTheme.indigo)
 
                             Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 Task {
                                     await appState.toggleFlag(email.id)
                                 }
@@ -75,6 +91,7 @@ struct EmailListView: View {
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 Task {
                                     await appState.deleteEmail(email.id)
                                 }
@@ -84,6 +101,7 @@ struct EmailListView: View {
 
                             if appState.archiveMailboxId != nil {
                                 Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     Task {
                                         await appState.archiveEmail(email.id)
                                     }

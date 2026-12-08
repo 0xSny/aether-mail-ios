@@ -198,6 +198,10 @@ struct EmailDetail: Identifiable, Codable, Sendable {
         keywords["$flagged"] == true
     }
 
+    var isDraft: Bool {
+        keywords["$draft"] == true
+    }
+
     var displaySubject: String {
         let trimmed = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? "(无主题)" : trimmed
@@ -241,6 +245,43 @@ struct Identity: Identifiable, Hashable, Codable, Sendable {
     var displayTitle: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? email : "\(trimmed) <\(email)>"
+    }
+}
+
+struct JMAPThread: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let emailIds: [String]
+}
+
+struct JMAPChangesResult: Codable, Sendable {
+    let oldState: String
+    let newState: String
+    let hasMoreChanges: Bool
+    let created: [String]
+    let updated: [String]
+    let destroyed: [String]
+}
+
+struct BlobUploadResponse: Decodable, Sendable {
+    let accountId: String
+    let blobId: String
+    let type: String
+    let size: Int
+}
+
+struct UploadedAttachment: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    let blobId: String
+    let name: String
+    let mimeType: String
+    let size: Int
+
+    init(id: UUID = UUID(), blobId: String, name: String, mimeType: String, size: Int) {
+        self.id = id
+        self.blobId = blobId
+        self.name = name
+        self.mimeType = mimeType
+        self.size = size
     }
 }
 

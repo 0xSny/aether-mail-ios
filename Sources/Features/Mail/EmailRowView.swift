@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EmailRowView: View {
     let email: EmailSummary
+    var threadCount: Int = 1
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -28,14 +29,35 @@ struct EmailRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(email.displaySender)
-                        .font(.subheadline.weight(email.isUnread ? .bold : .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if email.isDraft {
+                            Text("草稿")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.2))
+                                .foregroundStyle(.orange)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+
+                        Text(email.displaySender)
+                            .font(.subheadline.weight(email.isUnread ? .bold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
 
                     Spacer(minLength: 8)
 
                     HStack(spacing: 4) {
+                        if threadCount > 1 {
+                            Text("\(threadCount)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AetherTheme.elevatedSurface)
+                                .foregroundStyle(.secondary)
+                                .clipShape(Capsule())
+                        }
                         if email.hasAttachment == true {
                             Image(systemName: "paperclip")
                                 .font(.caption2)

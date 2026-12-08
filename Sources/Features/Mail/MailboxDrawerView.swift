@@ -1,11 +1,15 @@
 import SwiftUI
 
 struct MailboxDrawerView: View {
+    @Environment(AuthManager.self) private var authManager
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
     let account: MailAccount
     let onOpenSettings: () -> Void
+
+    @State private var showAccountSwitcher = false
+    @State private var showAddAccount = false
 
     var body: some View {
         NavigationStack {
@@ -21,14 +25,29 @@ struct MailboxDrawerView: View {
                                     .foregroundStyle(.white)
                             )
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(account.displayName)
-                                .font(.headline)
-                            Text(account.email)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showAccountSwitcher.toggle()
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(account.displayName)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Image(systemName: showAccountSwitcher ? "chevron.up" : "chevron.down")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(account.email)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .buttonStyle(.plain)
+
                         Spacer()
+
                         Button {
                             onOpenSettings()
                         } label: {
@@ -41,6 +60,46 @@ struct MailboxDrawerView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.vertical, 4)
+
+                    if showAccountSwitcher {
+                        ForEach(authManager.accounts) { item in
+                            Button {
+                                authManager.switchAccount(to: item)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(AetherTheme.elevatedSurface)
+                                        .frame(width: 28, height: 28)
+                                        .overlay(
+                                            Text(item.initials)
+                                                .font(.caption.bold())
+                                        )
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.displayName)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                        Text(item.email)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if item.id == authManager.activeAccountId {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(AetherTheme.indigo)
+                                    }
+                                }
+                            }
+                        }
+
+                        Button {
+                            showAddAccount = true
+                        } label: {
+                            Label("添加新邮箱账号", systemImage: "plus.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(AetherTheme.indigo)
+                        }
+                    }
                 }
 
                 Section("文件夹") {
@@ -98,6 +157,9 @@ struct MailboxDrawerView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showAddAccount) {
+                LoginView(isPresentedSheet: true)
             }
         }
     }

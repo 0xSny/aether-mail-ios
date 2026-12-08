@@ -6,7 +6,8 @@ struct EmailDetailView: View {
 
     let emailId: String
 
-    @State private var detail: EmailDetail?
+    @State private var threadMessages: [EmailDetail] = []
+    @State private var activeMessageId: String?
     @State private var isLoading = true
     @State private var errorMessage: String?
 
@@ -14,7 +15,19 @@ struct EmailDetailView: View {
     @State private var hasBlockedImages = false
     @State private var webHeight: CGFloat = 240
 
+    @State private var downloadingBlobId: String?
+    @State private var downloadedURLs: [String: URL] = [:]
+    @State private var previewItem: PreviewItem?
+    @State private var attachmentError: String?
+
     @State private var composeMode: ComposeMode?
+
+    private var activeDetail: EmailDetail? {
+        if let activeMessageId, let match = threadMessages.first(where: { $0.id == activeMessageId }) {
+            return match
+        }
+        return threadMessages.last
+    }
 
     var body: some View {
         ZStack {
@@ -37,9 +50,27 @@ struct EmailDetailView: View {
                         Task { await load() }
                     }
                 }
-            } else if let detail {
+            } else if let detail = activeDetail {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if threadMessages.count > 1 {
+                            threadSwitcher
+                        }
+
+                        if detail.isDraft {
+                            Button {
+                                composeMode = .editDraft(detail)
+                            } label: {
+                                Label("继续编辑草稿", systemImage: "pencil.line")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(Color.orange.opacity(0.18))
+                                    .foregroundStyle(.orange)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+
                         headerCard(detail)
 
                         if hasBlockedImages && !allowRemoteImages {
@@ -48,6 +79,12 @@ struct EmailDetailView: View {
 
                         if let attachments = detail.attachments, !attachments.isEmpty {
                             attachmentsSection(attachments)
+                        }
+
+                        if let attachmentError {
+                            Text(attachmentError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
 
                         bodySection(detail)
@@ -66,21 +103,72 @@ struct EmailDetailView: View {
         .sheet(item: $composeMode) { mode in
             ComposeView(mode: mode)
         }
+        .sheet(item: $previewItem) { item in
+            QuickLookPreviewSheet(url: item.url)
+                .ignoresSafeArea()
+        }
     }
 
     private func load() async {
         isLoading = true
         errorMessage = nil
         do {
-            let loaded = try await appState.fetchDetail(emailId: emailId)
-            self.detail = loaded
+            let primary = try await appState.fetchDetail(emailId: emailId)
+            if let threadId = primary.threadId {
+                let thread = (try? await appState.fetchThread(threadId: threadId, fallbackEmailId: emailId)) ?? [primary]
+                self.threadMessages = thread.isEmpty ? [primary] : thread
+            } else {
+                self.threadMessages = [primary]
+            }
+            self.activeMessageId = primary.id
             isLoading = false
-            if loaded.isUnread {
-                await appState.markRead(emailId, isRead: true)
+            if primary.isUnread {
+                await appState.markRead(primary.id, isRead: true)
             }
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
+        }
+    }
+
+    private var threadSwitcher: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("会话线程 · 共 \(threadMessages.count) 封")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(threadMessages.enumerated()), id: \.element.id) { index, msg in
+                        let isSelected = msg.id == activeDetail?.id
+                        Button {
+                            activeMessageId = msg.id
+                            webHeight = 240
+                            allowRemoteImages = false
+                            hasBlockedImages = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("#\(index + 1) \(msg.displaySender.displayName)")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(msg.receivedDate.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .opacity(0.8)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isSelected ? AnyShapeStyle(AetherTheme.brandGradient) : AnyShapeStyle(AetherTheme.surface))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(AetherTheme.border, lineWidth: isSelected ? 0 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
     }
 
@@ -165,29 +253,75 @@ struct EmailDetailView: View {
 
     private func attachmentsSection(_ attachments: [EmailBodyPart]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("附件 (\(attachments.count))")
+            Text("附件 (\(attachments.count)) · 点击预览")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
             ForEach(Array(attachments.enumerated()), id: \.offset) { _, part in
+                let blobId = part.blobId ?? ""
+                let cachedURL = downloadedURLs[blobId]
                 HStack(spacing: 10) {
-                    Image(systemName: "paperclip")
-                        .foregroundStyle(AetherTheme.indigo)
-                    Text(part.name ?? "未命名附件")
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    Spacer()
-                    if let size = part.size {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        Task { await openAttachment(part) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            if downloadingBlobId == blobId && !blobId.isEmpty {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: cachedURL != nil ? "doc.fill.badge.plus" : "arrow.down.circle.fill")
+                                    .foregroundStyle(AetherTheme.indigo)
+                            }
+                            Text(part.name ?? "未命名附件")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if let size = part.size {
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(downloadingBlobId != nil)
+
+                    if let cachedURL {
+                        ShareLink(item: cachedURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.subheadline)
+                                .foregroundStyle(AetherTheme.cyan)
+                        }
                     }
                 }
                 .padding(10)
                 .background(AetherTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(AetherTheme.border, lineWidth: 1)
+                )
             }
         }
+    }
+
+    private func openAttachment(_ part: EmailBodyPart) async {
+        guard let blobId = part.blobId else { return }
+        attachmentError = nil
+        if let existing = downloadedURLs[blobId] {
+            previewItem = PreviewItem(url: existing)
+            return
+        }
+        downloadingBlobId = blobId
+        do {
+            let url = try await appState.downloadAttachment(part: part)
+            downloadedURLs[blobId] = url
+            previewItem = PreviewItem(url: url)
+        } catch {
+            attachmentError = error.localizedDescription
+        }
+        downloadingBlobId = nil
     }
 
     @ViewBuilder
@@ -244,9 +378,7 @@ struct EmailDetailView: View {
             ) {
                 Task {
                     await appState.toggleFlag(detail.id)
-                    if let refreshed = try? await appState.fetchDetail(emailId: detail.id) {
-                        self.detail = refreshed
-                    }
+                    await load()
                 }
             }
             actionButton(title: "删除", icon: "trash", role: .destructive) {

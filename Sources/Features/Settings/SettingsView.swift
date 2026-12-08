@@ -3,12 +3,25 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(AppState.self) private var appState
+    @Environment(AppLockManager.self) private var lockManager
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("appearance_mode") private var appearanceRaw: String = AppearanceMode.dark.rawValue
+    @AppStorage(BackgroundSyncManager.backgroundRefreshEnabledKey) private var backgroundRefreshEnabled: Bool = true
+
     @State private var showAddAccountSheet = false
+    @State private var cacheBytes: Int64 = 0
+    @State private var feedbackMessage: String?
+
+    private var appVersionLabel: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "200"
+        return "v\(short) (Build \(build))"
+    }
 
     var body: some View {
+        @Bindable var state = appState
+
         NavigationStack {
             List {
                 if let active = authManager.activeAccount {
@@ -78,6 +91,71 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("安全与同步") {
+                    Toggle("面容 ID / 密码应用锁", isOn: Binding(
+                        get: { lockManager.isLockEnabled },
+                        set: { newValue in
+                            if newValue {
+                                Task {
+                                    if await lockManager.verifyBeforeEnabling() {
+                                        lockManager.isLockEnabled = true
+                                    }
+                                }
+                            } else {
+                                lockManager.isLockEnabled = false
+                            }
+                        }
+                    ))
+
+                    Toggle("会话线程聚合", isOn: $state.collapseThreads)
+                        .onChange(of: appState.collapseThreads) { _, _ in
+                            Task { await appState.loadEmails(reset: true) }
+                        }
+
+                    Toggle("后台定时拉取与本地通知", isOn: $backgroundRefreshEnabled)
+                        .onChange(of: backgroundRefreshEnabled) { _, enabled in
+                            if enabled {
+                                Task {
+                                    _ = await BackgroundSyncManager.shared.requestNotificationPermission()
+                                    BackgroundSyncManager.shared.scheduleNextRefresh()
+                                }
+                            }
+                        }
+
+                    Button {
+                        Task {
+                            let granted = await BackgroundSyncManager.shared.requestNotificationPermission()
+                            if granted {
+                                await BackgroundSyncManager.shared.sendTestNotification()
+                                feedbackMessage = "已发送测试通知（2 秒后弹出）"
+                            } else {
+                                feedbackMessage = "未获得通知权限，请在系统设置中开启"
+                            }
+                        }
+                    } label: {
+                        Label("发送测试本地通知", systemImage: "bell.badge")
+                    }
+                }
+
+                Section("离线缓存") {
+                    HStack {
+                        Text("本地缓存占用")
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button(role: .destructive) {
+                        Task {
+                            await appState.clearLocalCache()
+                            cacheBytes = await appState.localCacheSizeBytes()
+                            feedbackMessage = "已清空本地离线缓存"
+                        }
+                    } label: {
+                        Text("清除本地缓存")
+                    }
+                }
+
                 Section("外观") {
                     Picker("主题模式", selection: $appearanceRaw) {
                         ForEach(AppearanceMode.allCases) { mode in
@@ -86,11 +164,19 @@ struct SettingsView: View {
                     }
                 }
 
+                if let feedbackMessage {
+                    Section {
+                        Text(feedbackMessage)
+                            .font(.caption)
+                            .foregroundStyle(AetherTheme.cyan)
+                    }
+                }
+
                 Section("关于") {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("v0.1.0 (Build 100)")
+                        Text(appVersionLabel)
                             .foregroundStyle(.secondary)
                     }
                     HStack {
@@ -119,6 +205,9 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .task {
+                cacheBytes = await appState.localCacheSizeBytes()
             }
             .sheet(isPresented: $showAddAccountSheet) {
                 LoginView(isPresentedSheet: true)
