@@ -3,23 +3,38 @@ import SwiftUI
 struct EmailRowView: View {
     let email: EmailSummary
     var threadCount: Int = 1
+    var isEditMode: Bool = false
+    var isSelected: Bool = false
+
+    private var avatarSeed: String {
+        email.from?.first?.email ?? email.displaySender
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
+            if isEditMode {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? AetherTheme.indigo : .secondary)
+                    .frame(width: 26, height: 42)
+                    .transition(.scale.combined(with: .opacity))
+            }
+
             ZStack(alignment: .topTrailing) {
                 Circle()
-                    .fill(email.isUnread ? AnyShapeStyle(AetherTheme.brandGradient) : AnyShapeStyle(AetherTheme.elevatedSurface))
-                    .frame(width: 42, height: 42)
+                    .fill(AetherTheme.avatarGradient(for: avatarSeed))
+                    .frame(width: 44, height: 44)
+                    .opacity(email.isUnread ? 1.0 : 0.78)
                     .overlay(
                         Text(email.senderInitials)
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(email.isUnread ? Color.white : Color.secondary)
+                            .foregroundStyle(.white)
                     )
 
                 if email.isUnread {
                     Circle()
                         .fill(AetherTheme.cyan)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 11, height: 11)
                         .overlay(
                             Circle().stroke(AetherTheme.background, lineWidth: 2)
                         )
@@ -88,6 +103,7 @@ struct EmailRowView: View {
             }
         }
         .padding(.vertical, 6)
+        .contentShape(Rectangle())
     }
 
     private static func formatRelativeDate(_ date: Date) -> String {

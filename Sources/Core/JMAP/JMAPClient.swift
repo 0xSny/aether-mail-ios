@@ -411,6 +411,66 @@ final class JMAPClient {
     }
 
     func destroyEmail(session: JMAPSession, id: String) async throws {
+        try await batchDestroyEmails(session: session, ids: [id])
+    }
+
+    func batchSetKeyword(session: JMAPSession, ids: [String], keyword: String, value: Bool) async throws {
+        guard !ids.isEmpty else { return }
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let patchValue: JSONValue = value ? .bool(true) : .null
+        var updates: [String: JSONValue] = [:]
+        for id in ids {
+            updates[id] = .object(["keywords/\(keyword)": patchValue])
+        }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Email/set"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "update": .object(updates)
+                    ]),
+                    .string("bkw0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "bkw0")
+        try checkNotUpdated(args: args, method: "Email/set")
+    }
+
+    func batchMoveEmails(session: JMAPSession, ids: [String], toMailboxId: String) async throws {
+        guard !ids.isEmpty else { return }
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        var updates: [String: JSONValue] = [:]
+        for id in ids {
+            updates[id] = .object(["mailboxIds": .object([toMailboxId: .bool(true)])])
+        }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Email/set"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "update": .object(updates)
+                    ]),
+                    .string("bmv0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "bmv0")
+        try checkNotUpdated(args: args, method: "Email/set")
+    }
+
+    func batchDestroyEmails(session: JMAPSession, ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
         guard let accountId = session.primaryMailAccountId else {
             throw JMAPError.missingAccountId
         }
@@ -421,14 +481,14 @@ final class JMAPClient {
                     .string("Email/set"),
                     .object([
                         "accountId": .string(accountId),
-                        "destroy": .array([.string(id)])
+                        "destroy": .array(ids.map(JSONValue.string))
                     ]),
-                    .string("rm0")
+                    .string("brm0")
                 ]
             ]
         )
         let response = try await execute(apiUrl: session.apiUrl, payload: payload)
-        let args = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "rm0")
+        let args = try extractMethodArgs(from: response, expectedName: "Email/set", callId: "brm0")
         if let notDestroyed = args["notDestroyed"]?.objectValue, !notDestroyed.isEmpty {
             throw JMAPError.methodError("Email/set", "删除邮件失败")
         }

@@ -45,9 +45,12 @@ struct ComposeView: View {
     let mode: ComposeMode
 
     @State private var selectedIdentityId: String = ""
-    @State private var toText: String = ""
-    @State private var ccText: String = ""
-    @State private var bccText: String = ""
+    @State private var toRecipients: [String] = []
+    @State private var toDraft: String = ""
+    @State private var ccRecipients: [String] = []
+    @State private var ccDraft: String = ""
+    @State private var bccRecipients: [String] = []
+    @State private var bccDraft: String = ""
     @State private var showCcBcc: Bool = false
     @State private var subject: String = ""
     @State private var bodyText: String = ""
@@ -64,6 +67,8 @@ struct ComposeView: View {
     @State private var isSending = false
     @State private var statusText: String?
     @State private var errorMessage: String?
+
+    @FocusState private var isBodyFocused: Bool
 
     private var availableIdentities: [Identity] {
         if !appState.identities.isEmpty {
@@ -83,8 +88,12 @@ struct ComposeView: View {
         pendingAttachments.reduce(0) { $0 + $1.data.count }
     }
 
+    private var hasAnyToInput: Bool {
+        !toRecipients.isEmpty || !toDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var hasUnsavedChanges: Bool {
-        !toText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        hasAnyToInput
             || !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !pendingAttachments.isEmpty
@@ -92,148 +101,123 @@ struct ComposeView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if availableIdentities.count > 1 {
-                    Picker("发件人", selection: $selectedIdentityId) {
-                        ForEach(availableIdentities) { identity in
-                            Text(identity.displayTitle).tag(identity.id)
-                        }
-                    }
-                } else if let identity = activeIdentity {
-                    HStack {
-                        Text("发件人")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(identity.displayTitle)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                }
+            ZStack {
+                AetherTheme.background.ignoresSafeArea()
 
-                Section {
-                    HStack {
-                        Text("收件人")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 56, alignment: .leading)
-                        TextField("多个邮箱用逗号分隔", text: $toText)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.emailAddress)
-                        Button {
-                            showCcBcc.toggle()
-                        } label: {
-                            Text(showCcBcc ? "隐藏抄送" : "抄送/密送")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AetherTheme.indigo)
-                    }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        RecipientTokenField(
+                            label: "收件人",
+                            recipients: $toRecipients,
+                            draftInput: $toDraft,
+                            suggestions: appState.knownContacts,
+                            trailingAccessory: AnyView(
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        showCcBcc.toggle()
+                                    }
+                                } label: {
+                                    Text(showCcBcc ? "收起" : "抄送/密送")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AetherTheme.indigo)
+                                }
+                                .buttonStyle(.plain)
+                            )
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
 
-                    if showCcBcc {
-                        HStack {
-                            Text("抄送")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 56, alignment: .leading)
-                            TextField("可选", text: $ccText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.emailAddress)
-                        }
-                        HStack {
-                            Text("密送")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 56, alignment: .leading)
-                            TextField("可选", text: $bccText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.emailAddress)
-                        }
-                    }
+                        Divider().overlay(AetherTheme.hairline)
 
-                    HStack {
-                        Text("主题")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 56, alignment: .leading)
-                        TextField("邮件主题", text: $subject)
-                    }
-                }
+                        if showCcBcc {
+                            RecipientTokenField(
+                                label: "抄送",
+                                recipients: $ccRecipients,
+                                draftInput: $ccDraft,
+                                suggestions: appState.knownContacts
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
 
-                Section {
-                    HStack(spacing: 16) {
-                        PhotosPicker(
-                            selection: $selectedPhotoItems,
-                            maxSelectionCount: 10,
-                            matching: .any(of: [.images, .videos])
-                        ) {
-                            Label("相册", systemImage: "photo.on.rectangle")
+                            Divider().overlay(AetherTheme.hairline)
+
+                            RecipientTokenField(
+                                label: "密送",
+                                recipients: $bccRecipients,
+                                draftInput: $bccDraft,
+                                suggestions: appState.knownContacts
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+
+                            Divider().overlay(AetherTheme.hairline)
+                        }
+
+                        if availableIdentities.count > 1 {
+                            HStack {
+                                Text("发件人")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 52, alignment: .leading)
+                                Picker("发件人", selection: $selectedIdentityId) {
+                                    ForEach(availableIdentities) { identity in
+                                        Text(identity.displayTitle).tag(identity.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+
+                            Divider().overlay(AetherTheme.hairline)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("主题")
                                 .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 52, alignment: .leading)
+                            TextField("邮件主题", text: $subject)
+                                .font(.subheadline.weight(.medium))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AetherTheme.indigo)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
 
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("文件", systemImage: "folder.badge.plus")
-                                .font(.subheadline)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AetherTheme.cyan)
-
-                        Spacer()
+                        Divider().overlay(AetherTheme.hairline)
 
                         if !pendingAttachments.isEmpty {
-                            Text("\(ByteCountFormatter.string(fromByteCount: Int64(totalAttachmentBytes), countStyle: .file)) / 50 MB")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            attachmentStrip
+                            Divider().overlay(AetherTheme.hairline)
                         }
-                    }
 
-                    ForEach(pendingAttachments) { item in
-                        HStack {
-                            Image(systemName: "paperclip")
-                                .foregroundStyle(AetherTheme.indigo)
-                            Text(item.name)
-                                .font(.subheadline)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(item.data.count), countStyle: .file))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button {
-                                pendingAttachments.removeAll { $0.id == item.id }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
+                        if let statusText {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(statusText)
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
                         }
-                    }
-                } header: {
-                    Text("附件（上限 50MB）")
-                }
 
-                Section("正文") {
-                    TextEditor(text: $bodyText)
-                        .frame(minHeight: 220)
-                }
-
-                if let statusText {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text(statusText)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
                         }
-                    }
-                }
 
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                        TextEditor(text: $bodyText)
+                            .font(.body)
+                            .scrollContentBackground(.hidden)
+                            .focused($isBodyFocused)
+                            .frame(minHeight: 340)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
                     }
                 }
             }
@@ -250,7 +234,8 @@ struct ComposeView: View {
                     }
                     .disabled(isSending)
                 }
-                ToolbarItemGroup(placement: .confirmationAction) {
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("存草稿") {
                         Task { await saveDraftAndClose() }
                     }
@@ -262,11 +247,42 @@ struct ComposeView: View {
                         if isSending {
                             ProgressView()
                         } else {
-                            Text("发送")
-                                .fontWeight(.semibold)
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
                         }
                     }
-                    .disabled(isSending || toText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSending || !hasAnyToInput)
+                }
+
+                ToolbarItemGroup(placement: .keyboard) {
+                    PhotosPicker(
+                        selection: $selectedPhotoItems,
+                        maxSelectionCount: 10,
+                        matching: .any(of: [.images, .videos])
+                    ) {
+                        Label("相册", systemImage: "photo")
+                    }
+
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("文件", systemImage: "paperclip")
+                    }
+
+                    if !pendingAttachments.isEmpty {
+                        Text("\(ByteCountFormatter.string(fromByteCount: Int64(totalAttachmentBytes), countStyle: .file)) / 50MB")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        isBodyFocused = false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                    }
                 }
             }
             .confirmationDialog("是否保存草稿？", isPresented: $showDiscardDialog, titleVisibility: .visible) {
@@ -295,6 +311,45 @@ struct ComposeView: View {
         }
     }
 
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(pendingAttachments) { item in
+                    let style = AetherTheme.attachmentStyle(for: item.name, mimeType: item.mimeType)
+                    HStack(spacing: 6) {
+                        Image(systemName: style.icon)
+                            .foregroundStyle(style.color)
+                        Text(item.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: 140)
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.data.count), countStyle: .file))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            Haptics.light()
+                            pendingAttachments.removeAll { $0.id == item.id }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(AetherTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(AetherTheme.border, lineWidth: 1)
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
     private func prefill() {
         if selectedIdentityId.isEmpty {
             selectedIdentityId = availableIdentities.first?.id ?? ""
@@ -303,8 +358,9 @@ struct ComposeView: View {
         case .new:
             break
         case .reply(let detail):
-            let target = detail.replyTo?.first ?? detail.from?.first
-            toText = target?.email ?? ""
+            if let target = detail.replyTo?.first ?? detail.from?.first {
+                toRecipients = [target.email]
+            }
             subject = prefixedSubject(detail.displaySubject, prefix: "Re:")
             inReplyTo = detail.messageId
             references = (detail.references ?? []) + (detail.messageId ?? [])
@@ -312,11 +368,10 @@ struct ComposeView: View {
         case .replyAll(let detail):
             let myEmail = activeIdentity?.email.lowercased()
             let allTargets = (detail.replyTo ?? detail.from ?? []) + (detail.to ?? [])
-            let uniqueTo = deduplicatedEmails(allTargets, excluding: myEmail)
-            toText = uniqueTo.joined(separator: ", ")
+            toRecipients = deduplicatedEmails(allTargets, excluding: myEmail)
             let uniqueCc = deduplicatedEmails(detail.cc ?? [], excluding: myEmail)
             if !uniqueCc.isEmpty {
-                ccText = uniqueCc.joined(separator: ", ")
+                ccRecipients = uniqueCc
                 showCcBcc = true
             }
             subject = prefixedSubject(detail.displaySubject, prefix: "Re:")
@@ -328,12 +383,10 @@ struct ComposeView: View {
             bodyText = "\n\n---------- 转发邮件 ----------\n发件人：\(detail.displaySender.formatted)\n时间：\(detail.receivedDate.formatted())\n主题：\(detail.displaySubject)\n\n" + (detail.bestTextBody ?? "")
         case .editDraft(let detail):
             existingDraftId = detail.id
-            toText = (detail.to ?? []).map(\.email).joined(separator: ", ")
-            let cc = (detail.cc ?? []).map(\.email)
-            let bcc = (detail.bcc ?? []).map(\.email)
-            if !cc.isEmpty || !bcc.isEmpty {
-                ccText = cc.joined(separator: ", ")
-                bccText = bcc.joined(separator: ", ")
+            toRecipients = (detail.to ?? []).map(\.email)
+            ccRecipients = (detail.cc ?? []).map(\.email)
+            bccRecipients = (detail.bcc ?? []).map(\.email)
+            if !ccRecipients.isEmpty || !bccRecipients.isEmpty {
                 showCcBcc = true
             }
             subject = detail.subject ?? ""
@@ -378,9 +431,11 @@ struct ComposeView: View {
 
     private func appendAttachment(name: String, mimeType: String, data: Data) {
         if totalAttachmentBytes + data.count > JMAPClient.maxAttachmentBytes {
+            Haptics.error()
             errorMessage = JMAPError.attachmentTooLarge.localizedDescription
             return
         }
+        Haptics.light()
         pendingAttachments.append(PendingAttachment(name: name, mimeType: mimeType, data: data))
     }
 
@@ -399,6 +454,16 @@ struct ComposeView: View {
         return uploaded
     }
 
+    private func collectAddresses(tokens: [String], draft: String) -> [EmailAddress] {
+        let extra = draft
+            .split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "，" || $0 == " " })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return (tokens + extra)
+            .filter { RecipientTokenField.isValidEmail($0) }
+            .map { EmailAddress(name: nil, email: $0) }
+    }
+
     private func saveDraftAndClose() async {
         guard let identity = activeIdentity else {
             errorMessage = "未找到可用的发件身份"
@@ -412,17 +477,19 @@ struct ComposeView: View {
             existingDraftId = try await appState.saveDraft(
                 existingDraftId: existingDraftId,
                 identity: identity,
-                to: Self.parseAddresses(toText),
-                cc: Self.parseAddresses(ccText),
-                bcc: Self.parseAddresses(bccText),
+                to: collectAddresses(tokens: toRecipients, draft: toDraft),
+                cc: collectAddresses(tokens: ccRecipients, draft: ccDraft),
+                bcc: collectAddresses(tokens: bccRecipients, draft: bccDraft),
                 subject: subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(无主题)" : subject,
                 textBody: bodyText,
                 attachments: uploaded,
                 inReplyTo: inReplyTo,
                 references: references
             )
+            Haptics.success()
             dismiss()
         } catch {
+            Haptics.error()
             errorMessage = error.localizedDescription
         }
         statusText = nil
@@ -434,8 +501,9 @@ struct ComposeView: View {
             errorMessage = "未找到可用的发件身份"
             return
         }
-        let toList = Self.parseAddresses(toText)
+        let toList = collectAddresses(tokens: toRecipients, draft: toDraft)
         guard !toList.isEmpty else {
+            Haptics.error()
             errorMessage = "请输入至少一个有效的收件人邮箱"
             return
         }
@@ -448,8 +516,8 @@ struct ComposeView: View {
             try await appState.sendEmail(
                 identity: identity,
                 to: toList,
-                cc: Self.parseAddresses(ccText),
-                bcc: Self.parseAddresses(bccText),
+                cc: collectAddresses(tokens: ccRecipients, draft: ccDraft),
+                bcc: collectAddresses(tokens: bccRecipients, draft: bccDraft),
                 subject: subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(无主题)" : subject,
                 textBody: bodyText,
                 attachments: uploaded,
@@ -457,8 +525,10 @@ struct ComposeView: View {
                 inReplyTo: inReplyTo,
                 references: references
             )
+            Haptics.success()
             dismiss()
         } catch {
+            Haptics.error()
             errorMessage = error.localizedDescription
         }
         statusText = nil
@@ -491,13 +561,5 @@ struct ComposeView: View {
             result.append(item.email)
         }
         return result
-    }
-
-    private static func parseAddresses(_ raw: String) -> [EmailAddress] {
-        raw
-            .split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "，" })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.contains("@") }
-            .map { EmailAddress(name: nil, email: $0) }
     }
 }

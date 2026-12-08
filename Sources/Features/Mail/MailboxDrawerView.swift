@@ -1,165 +1,217 @@
 import SwiftUI
 
-struct MailboxDrawerView: View {
+struct MailboxSidebarView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
 
     let account: MailAccount
+    let onSelectMailbox: () -> Void
     let onOpenSettings: () -> Void
 
     @State private var showAccountSwitcher = false
     @State private var showAddAccount = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 12) {
-                        Circle()
-                            .fill(AetherTheme.brandGradient)
-                            .frame(width: 42, height: 42)
-                            .overlay(
-                                Text(account.initials)
-                                    .font(.headline.bold())
-                                    .foregroundStyle(.white)
-                            )
+        VStack(alignment: .leading, spacing: 0) {
+            accountHeader
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
 
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showAccountSwitcher.toggle()
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Text(account.displayName)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    Image(systemName: showAccountSwitcher ? "chevron.up" : "chevron.down")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(account.email)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
+            Divider()
+                .overlay(AetherTheme.hairline)
 
-                        Spacer()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("文件夹")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
 
-                        Button {
-                            onOpenSettings()
-                        } label: {
-                            Image(systemName: "gearshape.fill")
-                                .foregroundStyle(AetherTheme.indigo)
-                                .padding(8)
-                                .background(AetherTheme.elevatedSurface)
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.vertical, 4)
-
-                    if showAccountSwitcher {
-                        ForEach(authManager.accounts) { item in
-                            Button {
-                                authManager.switchAccount(to: item)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(AetherTheme.elevatedSurface)
-                                        .frame(width: 28, height: 28)
-                                        .overlay(
-                                            Text(item.initials)
-                                                .font(.caption.bold())
-                                        )
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.displayName)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                        Text(item.email)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if item.id == authManager.activeAccountId {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(AetherTheme.indigo)
-                                    }
-                                }
-                            }
-                        }
-
-                        Button {
-                            showAddAccount = true
-                        } label: {
-                            Label("添加新邮箱账号", systemImage: "plus.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(AetherTheme.indigo)
-                        }
-                    }
-                }
-
-                Section("文件夹") {
                     if appState.isLoadingMailboxes && appState.mailboxes.isEmpty {
-                        HStack {
+                        HStack(spacing: 10) {
                             ProgressView()
-                            Text("正在加载文件夹...")
+                            Text("正在加载...")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(appState.mailboxes) { mailbox in
+                            let isSelected = appState.selectedMailboxId == mailbox.id
                             Button {
+                                Haptics.selection()
+                                onSelectMailbox()
                                 Task {
                                     await appState.selectMailbox(mailbox)
                                 }
-                                dismiss()
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: mailbox.systemImage)
-                                        .frame(width: 22)
-                                        .foregroundStyle(
-                                            appState.selectedMailboxId == mailbox.id
-                                                ? AetherTheme.indigo
-                                                : .secondary
-                                        )
+                                        .font(.system(size: 16, weight: .medium))
+                                        .frame(width: 24)
+                                        .foregroundStyle(isSelected ? AetherTheme.indigo : .secondary)
 
                                     Text(mailbox.displayName)
+                                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                         .foregroundStyle(.primary)
-                                        .fontWeight(appState.selectedMailboxId == mailbox.id ? .semibold : .regular)
 
                                     Spacer()
 
                                     if mailbox.unreadEmails > 0 {
                                         Text("\(mailbox.unreadEmails)")
-                                            .font(.caption.weight(.semibold))
+                                            .font(.caption2.weight(.bold))
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(AetherTheme.indigo.opacity(0.18))
-                                            .foregroundStyle(AetherTheme.indigo)
+                                            .background(isSelected ? AetherTheme.indigo : AetherTheme.indigo.opacity(0.18))
+                                            .foregroundStyle(isSelected ? .white : AetherTheme.indigo)
                                             .clipShape(Capsule())
                                     } else if mailbox.totalEmails > 0 {
                                         Text("\(mailbox.totalEmails)")
-                                            .font(.caption)
+                                            .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 11)
+                                .background(isSelected ? AetherTheme.indigo.opacity(0.14) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .padding(.horizontal, 8)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
+                .padding(.bottom, 20)
             }
-            .navigationTitle("邮箱与文件夹")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+
+            Divider()
+                .overlay(AetherTheme.hairline)
+
+            HStack {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(appState.isSSEConnected ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(appState.isSSEConnected ? "SSE 实时推送中" : "同步待命")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+
+                Spacer()
+
+                Button {
+                    Haptics.light()
+                    onOpenSettings()
+                } label: {
+                    Label("设置", systemImage: "gearshape.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AetherTheme.indigo)
+                }
+                .buttonStyle(.plain)
             }
-            .sheet(isPresented: $showAddAccount) {
-                LoginView(isPresentedSheet: true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .background(AetherTheme.surface)
+        .sheet(isPresented: $showAddAccount) {
+            LoginView(isPresentedSheet: true)
+        }
+    }
+
+    private var accountHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(AetherTheme.avatarGradient(for: account.email))
+                    .frame(width: 42, height: 42)
+                    .overlay(
+                        Text(account.initials)
+                            .font(.headline.bold())
+                            .foregroundStyle(.white)
+                    )
+
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        showAccountSwitcher.toggle()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(account.displayName)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Image(systemName: showAccountSwitcher ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(account.email)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+
+            if showAccountSwitcher {
+                VStack(spacing: 6) {
+                    ForEach(authManager.accounts) { item in
+                        Button {
+                            Haptics.selection()
+                            authManager.switchAccount(to: item)
+                            onSelectMailbox()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(AetherTheme.avatarGradient(for: item.email))
+                                    .frame(width: 28, height: 28)
+                                    .overlay(
+                                        Text(item.initials)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                    )
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.displayName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(item.email)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if item.id == authManager.activeAccountId {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(AetherTheme.indigo)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+                            .background(AetherTheme.elevatedSurface)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        showAddAccount = true
+                    } label: {
+                        Label("添加新邮箱账号", systemImage: "plus.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AetherTheme.indigo)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }

@@ -1,10 +1,38 @@
 import Foundation
 import Observation
 
+enum MailFilter: String, CaseIterable, Identifiable {
+    case all
+    case unread
+    case flagged
+    case attachments
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .unread: return "未读"
+        case .flagged: return "星标"
+        case .attachments: return "附件"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "tray"
+        case .unread: return "envelope.badge"
+        case .flagged: return "star.fill"
+        case .attachments: return "paperclip"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppState {
     private static let collapseThreadsKey = "collapse_threads_enabled"
+    static let undoDuration: TimeInterval = 4.0
 
     var session: JMAPSession?
     var mailboxes: [Mailbox] = []
@@ -14,6 +42,7 @@ final class AppState {
     var threadCounts: [String: Int] = [:]
     var identities: [Identity] = []
     var searchQuery: String = ""
+    var activeFilter: MailFilter = .all
 
     var collapseThreads: Bool = UserDefaults.standard.object(forKey: collapseThreadsKey) as? Bool ?? true {
         didSet {
@@ -28,6 +57,11 @@ final class AppState {
     var isOfflineMode = false
     var errorBanner: String?
 
+    var activeUndo: UndoBannerState?
+    private var pendingUndoTask: Task<Void, Never>?
+    private var pendingUndoRollback: (() -> Void)?
+    private var pendingUndoCommit: (() async -> Void)?
+
     private weak var authManager: AuthManager?
     private var currentAccountId: UUID?
     private var currentServerURL: String?
@@ -37,6 +71,34 @@ final class AppState {
     var selectedMailbox: Mailbox? {
         guard let selectedMailboxId else { return mailboxes.first }
         return mailboxes.first(where: { $0.id == selectedMailboxId }) ?? mailboxes.first
+    }
+
+    var filteredEmails: [EmailSummary] {
+        switch activeFilter {
+        case .all:
+            return emails
+        case .unread:
+            return emails.filter(\.isUnread)
+        case .flagged:
+            return emails.filter(\.isFlagged)
+        case .attachments:
+            return emails.filter { $0.hasAttachment == true }
+        }
+    }
+
+    var knownContacts: [EmailAddress] {
+        var seen = Set<String>()
+        var result: [EmailAddress] = []
+        for email in emails {
+            for addr in (email.from ?? []) + (email.to ?? []) {
+                let lower = addr.email.lowercased()
+                if !lower.isEmpty, !seen.contains(lower) {
+                    seen.insert(lower)
+                    result.append(addr)
+                }
+            }
+        }
+        return result
     }
 
     var hasMoreEmails: Bool {
@@ -66,6 +128,23 @@ final class AppState {
         mailboxes.first(where: { $0.role?.lowercased() == "trash" })?.id
     }
 
+    func count(for filter: MailFilter) -> Int {
+        switch filter {
+        case .all: return emails.count
+        case .unread: return emails.filter(\.isUnread).count
+        case .flagged: return emails.filter(\.isFlagged).count
+        case .attachments: return emails.filter { $0.hasAttachment == true }.count
+        }
+    }
+
+    func adjacentEmailId(from currentId: String, offset: Int) -> String? {
+        let list = filteredEmails
+        guard let idx = list.firstIndex(where: { $0.id == currentId }) else { return nil }
+        let target = idx + offset
+        guard list.indices.contains(target) else { return nil }
+        return list[target].id
+    }
+
     func bind(authManager: AuthManager) {
         self.authManager = authManager
     }
@@ -86,7 +165,6 @@ final class AppState {
         currentAccountId = account.id
         currentServerURL = account.serverURL
 
-        // Hydrate from local SQLite cache immediately
         let cachedBoxes = await OfflineCacheStore.shared.loadMailboxes(accountId: account.id)
         if !cachedBoxes.isEmpty {
             self.mailboxes = cachedBoxes
@@ -247,13 +325,14 @@ final class AppState {
         } catch JMAPError.cannotCalculateChanges {
             await refreshAll()
         } catch {
-            // Fall back silently on transient sync errors
+            // Silent fallback on transient sync error
         }
     }
 
     func selectMailbox(_ mailbox: Mailbox) async {
         guard selectedMailboxId != mailbox.id else { return }
         selectedMailboxId = mailbox.id
+        activeFilter = .all
         emails = []
         totalEmails = 0
         if let accountId = currentAccountId {
@@ -464,75 +543,159 @@ final class AppState {
     }
 
     func markRead(_ emailId: String, isRead: Bool) async {
-        guard let client, let session else { return }
-        let idx = emails.firstIndex(where: { $0.id == emailId })
-        let previous = idx.map { emails[$0].keywords }
+        await batchMarkRead(ids: [emailId], isRead: isRead)
+    }
 
-        if let idx {
+    func batchMarkRead(ids: [String], isRead: Bool) async {
+        guard let client, let session, !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        var previous: [Int: [String: Bool]] = [:]
+        for idx in emails.indices where idSet.contains(emails[idx].id) {
+            previous[idx] = emails[idx].keywords
             emails[idx].keywords["$seen"] = isRead
         }
         do {
-            try await client.setEmailKeyword(session: session, id: emailId, keyword: "$seen", value: isRead)
+            try await client.batchSetKeyword(session: session, ids: ids, keyword: "$seen", value: isRead)
             await refreshMailboxesOnly()
         } catch {
-            if let idx, let previous {
-                emails[idx].keywords = previous
+            for (idx, kw) in previous where emails.indices.contains(idx) {
+                emails[idx].keywords = kw
             }
             errorBanner = error.localizedDescription
         }
     }
 
     func toggleFlag(_ emailId: String) async {
-        guard let client, let session else { return }
-        let idx = emails.firstIndex(where: { $0.id == emailId })
-        let current = idx.map { emails[$0].isFlagged } ?? false
-        let next = !current
-        let previous = idx.map { emails[$0].keywords }
+        let current = emails.first(where: { $0.id == emailId })?.isFlagged ?? false
+        await batchSetFlag(ids: [emailId], flagged: !current)
+    }
 
-        if let idx {
-            emails[idx].keywords["$flagged"] = next
+    func batchSetFlag(ids: [String], flagged: Bool) async {
+        guard let client, let session, !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        var previous: [Int: [String: Bool]] = [:]
+        for idx in emails.indices where idSet.contains(emails[idx].id) {
+            previous[idx] = emails[idx].keywords
+            emails[idx].keywords["$flagged"] = flagged
         }
         do {
-            try await client.setEmailKeyword(session: session, id: emailId, keyword: "$flagged", value: next)
+            try await client.batchSetKeyword(session: session, ids: ids, keyword: "$flagged", value: flagged)
         } catch {
-            if let idx, let previous {
-                emails[idx].keywords = previous
+            for (idx, kw) in previous where emails.indices.contains(idx) {
+                emails[idx].keywords = kw
             }
             errorBanner = error.localizedDescription
         }
     }
 
-    func archiveEmail(_ emailId: String) async {
-        guard let client, let session, let archiveId = archiveMailboxId else {
+    func scheduleArchive(ids: [String]) {
+        guard let archiveId = archiveMailboxId, !ids.isEmpty else {
             errorBanner = "未找到归档文件夹"
             return
         }
-        await moveEmailOptimistically(emailId: emailId, toMailboxId: archiveId, client: client, session: session)
+        let message = ids.count == 1 ? "已归档 1 封邮件" : "已归档 \(ids.count) 封邮件"
+        scheduleRemovalUndo(ids: ids, message: message) { [weak self] in
+            guard let self, let client = self.client, let session = self.session else { return }
+            do {
+                try await client.batchMoveEmails(session: session, ids: ids, toMailboxId: archiveId)
+                await self.refreshMailboxesOnly()
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func scheduleDelete(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let isAlreadyTrash = selectedMailbox?.role?.lowercased() == "trash"
+        let message = isAlreadyTrash
+            ? (ids.count == 1 ? "已永久删除 1 封邮件" : "已永久删除 \(ids.count) 封邮件")
+            : (ids.count == 1 ? "已移至废纸篓" : "已将 \(ids.count) 封邮件移至废纸篓")
+
+        scheduleRemovalUndo(ids: ids, message: message) { [weak self] in
+            guard let self, let client = self.client, let session = self.session else { return }
+            do {
+                if isAlreadyTrash || self.trashMailboxId == nil {
+                    try await client.batchDestroyEmails(session: session, ids: ids)
+                    if let accountId = self.currentAccountId {
+                        await OfflineCacheStore.shared.deleteEmailSummaries(accountId: accountId, ids: ids)
+                    }
+                } else if let trashId = self.trashMailboxId {
+                    try await client.batchMoveEmails(session: session, ids: ids, toMailboxId: trashId)
+                }
+                await self.refreshMailboxesOnly()
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
     }
 
     func deleteEmail(_ emailId: String) async {
-        guard let client, let session else { return }
-        let isAlreadyTrash = selectedMailbox?.role?.lowercased() == "trash"
-        let removedIndex = emails.firstIndex(where: { $0.id == emailId })
-        let removedEmail = removedIndex.map { emails.remove(at: $0) }
-        if totalEmails > 0 { totalEmails -= 1 }
+        scheduleDelete(ids: [emailId])
+    }
 
-        do {
-            if isAlreadyTrash || trashMailboxId == nil {
-                try await client.destroyEmail(session: session, id: emailId)
-                if let accountId = currentAccountId {
-                    await OfflineCacheStore.shared.deleteEmailSummaries(accountId: accountId, ids: [emailId])
+    func archiveEmail(_ emailId: String) async {
+        scheduleArchive(ids: [emailId])
+    }
+
+    func cancelUndo() {
+        pendingUndoTask?.cancel()
+        pendingUndoTask = nil
+        pendingUndoCommit = nil
+        pendingUndoRollback?()
+        pendingUndoRollback = nil
+        activeUndo = nil
+        Haptics.success()
+    }
+
+    private func scheduleRemovalUndo(
+        ids: [String],
+        message: String,
+        commit: @escaping () async -> Void
+    ) {
+        // Flush any previous pending undo immediately
+        if let prevCommit = pendingUndoCommit {
+            pendingUndoTask?.cancel()
+            pendingUndoTask = nil
+            pendingUndoRollback = nil
+            pendingUndoCommit = nil
+            Task { await prevCommit() }
+        }
+
+        let idSet = Set(ids)
+        var snapshot: [(index: Int, email: EmailSummary)] = []
+        for (idx, email) in emails.enumerated() where idSet.contains(email.id) {
+            snapshot.append((idx, email))
+        }
+        guard !snapshot.isEmpty else { return }
+
+        emails.removeAll { idSet.contains($0.id) }
+        totalEmails = max(0, totalEmails - snapshot.count)
+        Haptics.medium()
+
+        let banner = UndoBannerState(message: message)
+        activeUndo = banner
+
+        pendingUndoRollback = { [weak self] in
+            guard let self else { return }
+            for item in snapshot.sorted(by: { $0.index < $1.index }) {
+                if !self.emails.contains(where: { $0.id == item.email.id }) {
+                    self.emails.insert(item.email, at: min(item.index, self.emails.count))
+                    self.totalEmails += 1
                 }
-            } else if let trashId = trashMailboxId {
-                try await client.moveEmail(session: session, id: emailId, toMailboxId: trashId)
             }
-            await refreshMailboxesOnly()
-        } catch {
-            if let removedEmail, let removedIndex {
-                emails.insert(removedEmail, at: min(removedIndex, emails.count))
-                totalEmails += 1
-            }
-            errorBanner = error.localizedDescription
+        }
+        pendingUndoCommit = commit
+
+        pendingUndoTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.undoDuration))
+            guard !Task.isCancelled, let self else { return }
+            let action = self.pendingUndoCommit
+            self.pendingUndoRollback = nil
+            self.pendingUndoCommit = nil
+            self.pendingUndoTask = nil
+            self.activeUndo = nil
+            await action?()
         }
     }
 
@@ -606,6 +769,11 @@ final class AppState {
 
     func reset() {
         stopLiveSync()
+        pendingUndoTask?.cancel()
+        pendingUndoTask = nil
+        pendingUndoRollback = nil
+        pendingUndoCommit = nil
+        activeUndo = nil
         session = nil
         mailboxes = []
         selectedMailboxId = nil
@@ -614,6 +782,7 @@ final class AppState {
         threadCounts = [:]
         identities = []
         searchQuery = ""
+        activeFilter = .all
         isLoadingMailboxes = false
         isLoadingEmails = false
         isLoadingMore = false
@@ -639,28 +808,6 @@ final class AppState {
     private func updateInboxBadge(from boxes: [Mailbox]) {
         if let inbox = boxes.first(where: { $0.role?.lowercased() == "inbox" }) {
             BackgroundSyncManager.shared.updateBadgeCount(inbox.unreadEmails)
-        }
-    }
-
-    private func moveEmailOptimistically(
-        emailId: String,
-        toMailboxId: String,
-        client: JMAPClient,
-        session: JMAPSession
-    ) async {
-        let removedIndex = emails.firstIndex(where: { $0.id == emailId })
-        let removedEmail = removedIndex.map { emails.remove(at: $0) }
-        if totalEmails > 0 { totalEmails -= 1 }
-
-        do {
-            try await client.moveEmail(session: session, id: emailId, toMailboxId: toMailboxId)
-            await refreshMailboxesOnly()
-        } catch {
-            if let removedEmail, let removedIndex {
-                emails.insert(removedEmail, at: min(removedIndex, emails.count))
-                totalEmails += 1
-            }
-            errorBanner = error.localizedDescription
         }
     }
 }

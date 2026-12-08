@@ -17,10 +17,10 @@ concurrency:
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
-      APP_VERSION: "0.2.0"
-      BUILD_NUMBER: "200"
+      APP_VERSION: "0.3.0"
+      BUILD_NUMBER: "300"
       BUNDLE_ID: "com.sny.aethermail"
       REPO_OWNER: "0xSny"
       REPO_NAME: "aether-mail-ios"
@@ -72,7 +72,7 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
           DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
-          RELEASE_NOTES="Aether Mail v${APP_VERSION}：SQLite 离线缓存与 JMAP 游标增量同步、会话线程聚合、附件上传（≤50MB）与 QuickLook 预览、草稿保存与续写、Face ID 应用锁、BGAppRefreshTask 后台刷新与本地通知。"
+          RELEASE_NOTES="Aether Mail v${APP_VERSION}：原生交互全面升级——左边缘手势弹簧侧滑栏、顶部文件夹菜单、即时筛选胶囊、多选批量操作、4 秒延迟撤销 Toast、上下封连续阅读与亮纸切换、折叠线程堆叠、收件人芯片自动补全与全画布写信，含离线 SQLite 缓存、附件上传预览与 Face ID 应用锁。"
 
           cp Resources/icon.png pages/icon.png
           cp Resources/oauth-client.json pages/oauth-client.json
@@ -165,10 +165,10 @@ jobs:
           body: |
             Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
             - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
-            - 新增 SQLite 离线缓存与 JMAP `Email/changes` / `Mailbox/changes` 游标增量同步
-            - 新增会话线程聚合视图与邮件详情会话切换
-            - 新增附件上传（50MB 校验，支持相册与文件 App）及下载 + QuickLook 原位预览
-            - 新增草稿保存与继续编辑、Face ID / 密码应用锁、BGAppRefreshTask 后台刷新与本地通知角标
+            - 原生交互全面升级：左边缘手势弹簧侧滑栏、顶部文件夹下拉菜单、即时筛选胶囊、多选批量操作与 4 秒延迟撤销 Toast
+            - 沉浸式读信：上下封连续切换、线程折叠堆叠、深色模式一键亮纸切换、文件类型着色附件卡片 + QuickLook
+            - 全画布写信：收件人胶囊芯片 + 联系人自动补全、键盘工具栏直传相册/文件
+            - 基础设施：SQLite 离线缓存、JMAP 增量同步、Face ID 应用锁、BGAppRefreshTask 后台刷新通知
           files: |
             dist/AetherMail-${{ env.APP_VERSION }}.ipa
             pages/apps.json

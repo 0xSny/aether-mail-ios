@@ -2,18 +2,22 @@ import SwiftUI
 
 struct EmailDetailView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let emailId: String
+    var onNavigateToEmail: ((String) -> Void)? = nil
 
     @State private var threadMessages: [EmailDetail] = []
-    @State private var activeMessageId: String?
+    @State private var expandedMessageIds: Set<String> = []
     @State private var isLoading = true
     @State private var errorMessage: String?
 
     @State private var allowRemoteImages = false
     @State private var hasBlockedImages = false
-    @State private var webHeight: CGFloat = 240
+    @State private var forceLightPaper = false
+    @State private var showFullRecipients = false
+    @State private var messageHeights: [String: CGFloat] = [:]
 
     @State private var downloadingBlobId: String?
     @State private var downloadedURLs: [String: URL] = [:]
@@ -22,11 +26,16 @@ struct EmailDetailView: View {
 
     @State private var composeMode: ComposeMode?
 
-    private var activeDetail: EmailDetail? {
-        if let activeMessageId, let match = threadMessages.first(where: { $0.id == activeMessageId }) {
-            return match
-        }
-        return threadMessages.last
+    private var primaryDetail: EmailDetail? {
+        threadMessages.first(where: { $0.id == emailId }) ?? threadMessages.last
+    }
+
+    private var prevEmailId: String? {
+        appState.adjacentEmailId(from: emailId, offset: -1)
+    }
+
+    private var nextEmailId: String? {
+        appState.adjacentEmailId(from: emailId, offset: 1)
     }
 
     var body: some View {
@@ -34,12 +43,17 @@ struct EmailDetailView: View {
             AetherTheme.background.ignoresSafeArea()
 
             if isLoading {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在加载邮件正文...")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 14) {
+                    SkeletonEmailRow()
+                    Divider().overlay(AetherTheme.hairline)
+                    VStack(alignment: .leading, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 6).fill(AetherTheme.elevatedSurface).frame(height: 16)
+                        RoundedRectangle(cornerRadius: 6).fill(AetherTheme.elevatedSurface).frame(height: 16).padding(.trailing, 40)
+                        RoundedRectangle(cornerRadius: 6).fill(AetherTheme.elevatedSurface).frame(height: 16).padding(.trailing, 80)
+                    }
+                    Spacer()
                 }
+                .padding(16)
             } else if let errorMessage {
                 ContentUnavailableView {
                     Label("加载失败", systemImage: "exclamationmark.triangle")
@@ -49,16 +63,29 @@ struct EmailDetailView: View {
                     Button("重试") {
                         Task { await load() }
                     }
+                    .buttonStyle(.borderedProminent)
                 }
-            } else if let detail = activeDetail {
+            } else if let detail = primaryDetail {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(detail.displaySubject)
+                            .font(.title3.bold())
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 14)
+
                         if threadMessages.count > 1 {
-                            threadSwitcher
+                            Text("会话共 \(threadMessages.count) 封邮件")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AetherTheme.cyan)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 10)
                         }
 
                         if detail.isDraft {
                             Button {
+                                Haptics.light()
                                 composeMode = .editDraft(detail)
                             } label: {
                                 Label("继续编辑草稿", systemImage: "pencil.line")
@@ -69,27 +96,36 @@ struct EmailDetailView: View {
                                     .foregroundStyle(.orange)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 12)
                         }
-
-                        headerCard(detail)
 
                         if hasBlockedImages && !allowRemoteImages {
                             remoteImageBanner
-                        }
-
-                        if let attachments = detail.attachments, !attachments.isEmpty {
-                            attachmentsSection(attachments)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 12)
                         }
 
                         if let attachmentError {
                             Text(attachmentError)
                                 .font(.caption)
                                 .foregroundStyle(.red)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 8)
                         }
 
-                        bodySection(detail)
+                        ForEach(Array(threadMessages.enumerated()), id: \.element.id) { index, msg in
+                            let isExpanded = expandedMessageIds.contains(msg.id)
+                            Divider().overlay(AetherTheme.hairline)
+
+                            if isExpanded {
+                                expandedMessageView(msg, isLast: index == threadMessages.count - 1)
+                            } else {
+                                collapsedMessageRow(msg)
+                            }
+                        }
                     }
-                    .padding(16)
+                    .padding(.bottom, 24)
                 }
                 .safeAreaInset(edge: .bottom) {
                     actionBar(detail)
@@ -97,6 +133,41 @@ struct EmailDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if colorScheme == .dark, primaryDetail?.bestHTMLBody != nil {
+                    Button {
+                        Haptics.selection()
+                        forceLightPaper.toggle()
+                    } label: {
+                        Image(systemName: forceLightPaper ? "moon.fill" : "sun.max")
+                    }
+                    .accessibilityLabel(forceLightPaper ? "切回深色阅读" : "切为亮纸阅读")
+                }
+
+                if onNavigateToEmail != nil {
+                    Button {
+                        if let prev = prevEmailId {
+                            Haptics.selection()
+                            onNavigateToEmail?(prev)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .disabled(prevEmailId == nil)
+
+                    Button {
+                        if let next = nextEmailId {
+                            Haptics.selection()
+                            onNavigateToEmail?(next)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .disabled(nextEmailId == nil)
+                }
+            }
+        }
         .task(id: emailId) {
             await load()
         }
@@ -112,6 +183,9 @@ struct EmailDetailView: View {
     private func load() async {
         isLoading = true
         errorMessage = nil
+        allowRemoteImages = false
+        hasBlockedImages = false
+        forceLightPaper = false
         do {
             let primary = try await appState.fetchDetail(emailId: emailId)
             if let threadId = primary.threadId {
@@ -120,7 +194,7 @@ struct EmailDetailView: View {
             } else {
                 self.threadMessages = [primary]
             }
-            self.activeMessageId = primary.id
+            self.expandedMessageIds = [primary.id]
             isLoading = false
             if primary.isUnread {
                 await appState.markRead(primary.id, isRead: true)
@@ -131,99 +205,161 @@ struct EmailDetailView: View {
         }
     }
 
-    private var threadSwitcher: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("会话线程 · 共 \(threadMessages.count) 封")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(threadMessages.enumerated()), id: \.element.id) { index, msg in
-                        let isSelected = msg.id == activeDetail?.id
-                        Button {
-                            activeMessageId = msg.id
-                            webHeight = 240
-                            allowRemoteImages = false
-                            hasBlockedImages = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("#\(index + 1) \(msg.displaySender.displayName)")
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                                Text(msg.receivedDate.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.caption2)
-                                    .opacity(0.8)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isSelected ? AnyShapeStyle(AetherTheme.brandGradient) : AnyShapeStyle(AetherTheme.surface))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(AetherTheme.border, lineWidth: isSelected ? 0 : 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    private func collapsedMessageRow(_ msg: EmailDetail) -> some View {
+        Button {
+            Haptics.selection()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                _ = expandedMessageIds.insert(msg.id)
             }
-        }
-    }
-
-    private func headerCard(_ detail: EmailDetail) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(detail.displaySubject)
-                .font(.title3.bold())
-                .textSelection(.enabled)
-
+        } label: {
             HStack(spacing: 12) {
                 Circle()
-                    .fill(AetherTheme.brandGradient)
+                    .fill(AetherTheme.avatarGradient(for: msg.displaySender.email))
+                    .frame(width: 34, height: 34)
+                    .overlay(
+                        Text(msg.displaySender.initials)
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(msg.displaySender.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(msg.receivedDate.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text((msg.bestTextBody ?? "点击展开查看此邮件").trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(AetherTheme.surface.opacity(0.55))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func expandedMessageView(_ msg: EmailDetail, isLast: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(AetherTheme.avatarGradient(for: msg.displaySender.email))
                     .frame(width: 40, height: 40)
                     .overlay(
-                        Text(detail.displaySender.initials)
+                        Text(msg.displaySender.initials)
                             .font(.subheadline.bold())
                             .foregroundStyle(.white)
                     )
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(detail.displaySender.displayName)
-                        .font(.subheadline.weight(.semibold))
-                    Text(detail.displaySender.email)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(msg.displaySender.displayName)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(msg.receivedDate.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showFullRecipients.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(recipientSummary(for: msg))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: showFullRecipients ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
 
-                Spacer()
-
-                Text(detail.receivedDate.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if threadMessages.count > 1 && !isLast {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            _ = expandedMessageIds.remove(msg.id)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
-            if let to = detail.to, !to.isEmpty {
-                Text("收件人：" + to.map(\.formatted).joined(separator: ", "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+            if showFullRecipients {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("发件人：\(msg.displaySender.formatted)")
+                    if let to = msg.to, !to.isEmpty {
+                        Text("收件人：" + to.map(\.formatted).joined(separator: ", "))
+                    }
+                    if let cc = msg.cc, !cc.isEmpty {
+                        Text("抄送：" + cc.map(\.formatted).joined(separator: ", "))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AetherTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
-            if let cc = detail.cc, !cc.isEmpty {
-                Text("抄送：" + cc.map(\.formatted).joined(separator: ", "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+            if let attachments = msg.attachments, !attachments.isEmpty {
+                attachmentsSection(attachments)
             }
+
+            bodyContentView(for: msg)
         }
         .padding(16)
-        .background(AetherTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(AetherTheme.border, lineWidth: 1)
-        )
+    }
+
+    private func recipientSummary(for msg: EmailDetail) -> String {
+        let names = (msg.to ?? []).map(\.displayName)
+        if names.isEmpty { return msg.displaySender.email }
+        if names.count == 1 { return "发送至 \(names[0])" }
+        return "发送至 \(names[0]) 等 \(names.count) 人"
+    }
+
+    @ViewBuilder
+    private func bodyContentView(for msg: EmailDetail) -> some View {
+        if let html = msg.bestHTMLBody {
+            let heightBinding = Binding<CGFloat>(
+                get: { messageHeights[msg.id] ?? 220 },
+                set: { messageHeights[msg.id] = $0 }
+            )
+            SafeHTMLWebView(
+                html: html,
+                allowRemoteImages: allowRemoteImages,
+                forceLightPaper: forceLightPaper,
+                contentHeight: heightBinding,
+                hasBlockedImages: $hasBlockedImages
+            )
+            .frame(height: max(140, messageHeights[msg.id] ?? 220))
+        } else if let text = msg.bestTextBody {
+            Text(text)
+                .font(.body)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text("(无正文内容)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var remoteImageBanner: some View {
@@ -235,6 +371,7 @@ struct EmailDetailView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button("加载图片") {
+                Haptics.light()
                 allowRemoteImages = true
             }
             .font(.caption.weight(.semibold))
@@ -253,14 +390,12 @@ struct EmailDetailView: View {
 
     private func attachmentsSection(_ attachments: [EmailBodyPart]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("附件 (\(attachments.count)) · 点击预览")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
             ForEach(Array(attachments.enumerated()), id: \.offset) { _, part in
                 let blobId = part.blobId ?? ""
                 let cachedURL = downloadedURLs[blobId]
-                HStack(spacing: 10) {
+                let style = AetherTheme.attachmentStyle(for: part.name, mimeType: part.type)
+
+                HStack(spacing: 12) {
                     Button {
                         Task { await openAttachment(part) }
                     } label: {
@@ -268,20 +403,29 @@ struct EmailDetailView: View {
                             if downloadingBlobId == blobId && !blobId.isEmpty {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .frame(width: 28, height: 28)
                             } else {
-                                Image(systemName: cachedURL != nil ? "doc.fill.badge.plus" : "arrow.down.circle.fill")
-                                    .foregroundStyle(AetherTheme.indigo)
+                                Image(systemName: style.icon)
+                                    .font(.title3)
+                                    .foregroundStyle(style.color)
+                                    .frame(width: 28, height: 28)
                             }
-                            Text(part.name ?? "未命名附件")
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(part.name ?? "未命名附件")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if let size = part.size {
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
-                            if let size = part.size {
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(cachedURL != nil ? "预览" : "下载")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AetherTheme.indigo)
                         }
                     }
                     .buttonStyle(.plain)
@@ -292,14 +436,16 @@ struct EmailDetailView: View {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.subheadline)
                                 .foregroundStyle(AetherTheme.cyan)
+                                .padding(6)
                         }
                     }
                 }
-                .padding(10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .background(AetherTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: 12)
                         .stroke(AetherTheme.border, lineWidth: 1)
                 )
             }
@@ -308,6 +454,7 @@ struct EmailDetailView: View {
 
     private func openAttachment(_ part: EmailBodyPart) async {
         guard let blobId = part.blobId else { return }
+        Haptics.light()
         attachmentError = nil
         if let existing = downloadedURLs[blobId] {
             previewItem = PreviewItem(url: existing)
@@ -322,43 +469,6 @@ struct EmailDetailView: View {
             attachmentError = error.localizedDescription
         }
         downloadingBlobId = nil
-    }
-
-    @ViewBuilder
-    private func bodySection(_ detail: EmailDetail) -> some View {
-        if let html = detail.bestHTMLBody {
-            SafeHTMLWebView(
-                html: html,
-                allowRemoteImages: allowRemoteImages,
-                contentHeight: $webHeight,
-                hasBlockedImages: $hasBlockedImages
-            )
-            .frame(height: max(180, webHeight))
-            .padding(12)
-            .background(AetherTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(AetherTheme.border, lineWidth: 1)
-            )
-        } else if let text = detail.bestTextBody {
-            Text(text)
-                .font(.body)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .background(AetherTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(AetherTheme.border, lineWidth: 1)
-                )
-        } else {
-            Text("(无正文内容)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .padding(16)
-        }
     }
 
     private func actionBar(_ detail: EmailDetail) -> some View {
@@ -376,21 +486,20 @@ struct EmailDetailView: View {
                 title: detail.isFlagged ? "已标星" : "标星",
                 icon: detail.isFlagged ? "star.fill" : "star"
             ) {
+                Haptics.light()
                 Task {
                     await appState.toggleFlag(detail.id)
                     await load()
                 }
             }
             actionButton(title: "删除", icon: "trash", role: .destructive) {
-                Task {
-                    await appState.deleteEmail(detail.id)
-                    dismiss()
-                }
+                appState.scheduleDelete(ids: [detail.id])
+                dismiss()
             }
         }
         .padding(.vertical, 8)
         .background(.ultraThinMaterial)
-        .overlay(Divider(), alignment: .top)
+        .overlay(Divider().overlay(AetherTheme.hairline), alignment: .top)
     }
 
     private func actionButton(
@@ -399,7 +508,10 @@ struct EmailDetailView: View {
         role: ButtonRole? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        Button(role: role, action: action) {
+        Button(role: role) {
+            Haptics.light()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 16, weight: .medium))
