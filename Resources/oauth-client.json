@@ -4,7 +4,7 @@
   "client_uri": "https://0xSny.github.io/aether-mail-ios/",
   "logo_uri": "https://0xSny.github.io/aether-mail-ios/icon.png",
   "redirect_uris": [
-    "aethermail://oauth/callback"
+    "com.sny.aethermail://oauth/callback"
   ],
   "grant_types": [
     "authorization_code",

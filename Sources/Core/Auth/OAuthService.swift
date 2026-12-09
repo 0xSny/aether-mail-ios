@@ -60,8 +60,8 @@ enum OAuthError: LocalizedError {
 @MainActor
 final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let defaultClientMetadataURL = "https://0xSny.github.io/aether-mail-ios/oauth-client.json"
-    static let callbackScheme = "aethermail"
-    static let redirectURI = "aethermail://oauth/callback"
+    static let callbackScheme = "com.sny.aethermail"
+    static let redirectURI = "com.sny.aethermail://oauth/callback"
 
     private var activeSession: ASWebAuthenticationSession?
 
@@ -81,7 +81,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
             throw OAuthError.invalidServerURL
         }
         let metadata = try await fetchMetadata(baseURL: baseURL)
-        let clientId = try await resolveClientId(metadata: metadata)
+        let clientId = try await resolveClientId(serverBaseURL: serverBaseURL, metadata: metadata)
 
         let codeVerifier = Self.generateCodeVerifier()
         let codeChallenge = Self.codeChallenge(for: codeVerifier)
@@ -169,35 +169,46 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         }
     }
 
-    private func resolveClientId(metadata: OAuthServerMetadata) async throws -> String {
+    private func resolveClientId(serverBaseURL: String, metadata: OAuthServerMetadata) async throws -> String {
+        let cacheKey = "oauth_registered_client_id_v2_\(serverBaseURL.lowercased())"
+        if let cached = UserDefaults.standard.string(forKey: cacheKey), !cached.isEmpty {
+            return cached
+        }
+
+        if let regEndpoint = metadata.registrationEndpoint,
+           let regURL = URL(string: regEndpoint) {
+            var request = URLRequest(url: regURL)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let body: [String: Any] = [
+                "client_name": "Aether Mail iOS",
+                "redirect_uris": [Self.redirectURI],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none"
+            ]
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let clientId = json["client_id"] as? String, !clientId.isEmpty {
+                UserDefaults.standard.set(clientId, forKey: cacheKey)
+                return clientId
+            }
+
+            if metadata.clientIdMetadataDocumentSupported != true {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                let detail = String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+                throw OAuthError.clientRegistrationFailed(detail)
+            }
+        }
+
         if metadata.clientIdMetadataDocumentSupported == true {
             return Self.defaultClientMetadataURL
         }
-        guard let regEndpoint = metadata.registrationEndpoint,
-              let regURL = URL(string: regEndpoint) else {
-            return Self.defaultClientMetadataURL
-        }
-
-        var request = URLRequest(url: regURL)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = [
-            "client_name": "Aether Mail iOS",
-            "redirect_uris": [Self.redirectURI],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none"
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let clientId = json["client_id"] as? String, !clientId.isEmpty else {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw OAuthError.clientRegistrationFailed("HTTP \(status)")
-        }
-        return clientId
+        throw OAuthError.clientRegistrationFailed("服务器未提供可用的 OAuth 客户端注册方式")
     }
 
     private func startWebAuthSession(url: URL) async throws -> URL {

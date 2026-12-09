@@ -19,8 +19,8 @@ jobs:
   build-ios:
     runs-on: macos-15-intel
     env:
-      APP_VERSION: "0.3.0"
-      BUILD_NUMBER: "300"
+      APP_VERSION: "0.3.1"
+      BUILD_NUMBER: "301"
       BUNDLE_ID: "com.sny.aethermail"
       REPO_OWNER: "0xSny"
       REPO_NAME: "aether-mail-ios"
@@ -72,7 +72,7 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
           DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
-          RELEASE_NOTES="Aether Mail v${APP_VERSION}：原生交互全面升级——左边缘手势弹簧侧滑栏、顶部文件夹菜单、即时筛选胶囊、多选批量操作、4 秒延迟撤销 Toast、上下封连续阅读与亮纸切换、折叠线程堆叠、收件人芯片自动补全与全画布写信，含离线 SQLite 缓存、附件上传预览与 Face ID 应用锁。"
+          RELEASE_NOTES="Aether Mail v${APP_VERSION}：修复 Stalwart OAuth 2.0 登录问题——改用 RFC 7591 动态客户端注册（/auth/register）与 RFC 8252 点分回调 Scheme（com.sny.aethermail://oauth/callback），并保留 v0.3.0 全部原生交互与离线同步特性。"
 
           cp Resources/icon.png pages/icon.png
           cp Resources/oauth-client.json pages/oauth-client.json
@@ -165,10 +165,8 @@ jobs:
           body: |
             Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
             - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
-            - 原生交互全面升级：左边缘手势弹簧侧滑栏、顶部文件夹下拉菜单、即时筛选胶囊、多选批量操作与 4 秒延迟撤销 Toast
-            - 沉浸式读信：上下封连续切换、线程折叠堆叠、深色模式一键亮纸切换、文件类型着色附件卡片 + QuickLook
-            - 全画布写信：收件人胶囊芯片 + 联系人自动补全、键盘工具栏直传相册/文件
-            - 基础设施：SQLite 离线缓存、JMAP 增量同步、Face ID 应用锁、BGAppRefreshTask 后台刷新通知
+            - 修复 Stalwart OAuth 2.0 登录报错（`client metadata documents are disabled`）：优先走 RFC 7591 `/auth/register` 动态客户端注册，并使用 RFC 8252 合规回调 `com.sny.aethermail://oauth/callback`
+            - 包含 v0.3.0 全部原生交互、离线 SQLite 缓存、附件预览、Face ID 应用锁与后台刷新通知
           files: |
             dist/AetherMail-${{ env.APP_VERSION }}.ipa
             pages/apps.json

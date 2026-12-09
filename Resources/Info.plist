@@ -29,6 +29,7 @@
 			<string>com.sny.aethermail</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>com.sny.aethermail</string>
 				<string>aethermail</string>
 				<string>zzaomail</string>
 			</array>

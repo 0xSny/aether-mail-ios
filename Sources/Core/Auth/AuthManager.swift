@@ -172,7 +172,7 @@ final class AuthManager {
 
     func handleIncomingURL(_ url: URL) {
         guard let scheme = url.scheme?.lowercased(),
-              scheme == "aethermail" || scheme == "zzaomail" else {
+              scheme == "com.sny.aethermail" || scheme == "aethermail" || scheme == "zzaomail" else {
             return
         }
         if url.host?.lowercased() == "email" {
