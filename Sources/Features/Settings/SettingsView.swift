@@ -11,10 +11,11 @@ struct SettingsView: View {
     @State private var showAddAccountSheet = false
     @State private var cacheBytes: Int64 = 0
     @State private var feedbackMessage: String?
+    @State private var showSignOutConfirm = false
 
     private var appVersionLabel: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "200"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
         return "v\(short) (Build \(build))"
     }
 
@@ -181,11 +182,21 @@ struct SettingsView: View {
                 if authManager.activeAccount != nil {
                     Section {
                         Button(role: .destructive) {
-                            authManager.signOutActive()
-                            dismiss()
+                            showSignOutConfirm = true
                         } label: {
                             Text("退出当前账号")
                                 .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                        .confirmationDialog(
+                            "退出后将删除此账号在本机的登录信息和离线缓存。",
+                            isPresented: $showSignOutConfirm,
+                            titleVisibility: .visible
+                        ) {
+                            Button("退出当前账号", role: .destructive) {
+                                authManager.signOutActive()
+                                dismiss()
+                            }
+                            Button("取消", role: .cancel) {}
                         }
                     }
                 }

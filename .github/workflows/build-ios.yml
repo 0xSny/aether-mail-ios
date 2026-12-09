@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+  # Pull requests only compile and package: no release, no Pages deployment.
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -12,21 +15,30 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "pages-and-release"
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'pages-and-release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-ios:
     runs-on: macos-15-intel
     env:
-      APP_VERSION: "0.3.2"
-      BUILD_NUMBER: "302"
       BUNDLE_ID: "com.sny.aethermail"
       REPO_OWNER: "0xSny"
       REPO_NAME: "aether-mail-ios"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read version from project.yml
+        run: |
+          APP_VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"]+)"?[[:space:]]*$/\1/p' project.yml | head -n1)
+          BUILD_NUMBER=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([^"]+)"?[[:space:]]*$/\1/p' project.yml | head -n1)
+          test -n "$APP_VERSION" || { echo "MARKETING_VERSION not found in project.yml"; exit 1; }
+          test -n "$BUILD_NUMBER" || { echo "CURRENT_PROJECT_VERSION not found in project.yml"; exit 1; }
+          test -f .github/release-notes.md || { echo "Missing .github/release-notes.md"; exit 1; }
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Building v$APP_VERSION ($BUILD_NUMBER)"
 
       - name: Install XcodeGen
         run: |
@@ -72,7 +84,6 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
           DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
-          RELEASE_NOTES="Aether Mail v${APP_VERSION}：全面切换纯净浅色主题（含全新浅色应用图标），并修复 Stalwart OAuth 2.0 动态注册缺少 scope 导致的登录授权失败问题。"
 
           cp Resources/icon.png pages/icon.png
           cp Resources/oauth-client.json pages/oauth-client.json
@@ -80,12 +91,18 @@ jobs:
           python3 - <<PY
           import json
 
+          # First non-heading line of the release notes is the short store description.
+          with open(".github/release-notes.md", encoding="utf-8") as f:
+              lines = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+          summary = lines[0].lstrip("-* ").strip() if lines else "Aether Mail v${APP_VERSION}"
+          RELEASE_NOTES = "Aether Mail v${APP_VERSION}：" + summary
+
           app_entry = {
               "name": "Aether Mail",
               "bundleIdentifier": "${BUNDLE_ID}",
               "developerName": "Sny",
               "subtitle": "纯原生 SwiftUI JMAP 邮箱客户端",
-              "localizedDescription": "${RELEASE_NOTES}",
+              "localizedDescription": RELEASE_NOTES,
               "iconURL": "${PAGES_BASE}/icon.png",
               "tintColor": "#6366f1",
               "version": "${APP_VERSION}",
@@ -100,7 +117,7 @@ jobs:
                       "size": int("${IPA_SIZE}"),
                       "minOSVersion": "17.0",
                       "downloadURL": "${DOWNLOAD_URL}",
-                      "localizedDescription": "${RELEASE_NOTES}"
+                      "localizedDescription": RELEASE_NOTES
                   }
               ]
           }
@@ -158,29 +175,29 @@ jobs:
             pages/apps.json
 
       - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: Aether Mail v${{ env.APP_VERSION }} (Unsigned IPA)
-          body: |
-            Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
-            - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
-            - 全面切换纯净浅色主题与全新浅色应用图标
-            - 修复 Stalwart OAuth 2.0 登录报错（`The requested scope is not allowed for this client`）：动态客户端注册时显式携带 `scope` 并更新客户端缓存版本
+          body_path: .github/release-notes.md
           files: |
             dist/AetherMail-${{ env.APP_VERSION }}.ipa
             pages/apps.json
 
       - name: Setup Pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages Artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: pages
 
   deploy-pages:
     needs: build-ios
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

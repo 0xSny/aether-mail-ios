@@ -285,6 +285,30 @@ final class JMAPClient {
         return (emails, state)
     }
 
+    /// Current Email state string, without fetching any messages (Email/get with an empty id list).
+    func fetchEmailState(session: JMAPSession) async throws -> String? {
+        guard let accountId = session.primaryMailAccountId else {
+            throw JMAPError.missingAccountId
+        }
+        let payload = JMAPRequestPayload(
+            using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            methodCalls: [
+                [
+                    .string("Email/get"),
+                    .object([
+                        "accountId": .string(accountId),
+                        "ids": .array([]),
+                        "properties": .array([.string("id")])
+                    ]),
+                    .string("st0")
+                ]
+            ]
+        )
+        let response = try await execute(apiUrl: session.apiUrl, payload: payload)
+        let args = try extractMethodArgs(from: response, expectedName: "Email/get", callId: "st0")
+        return args["state"]?.stringValue
+    }
+
     func fetchEmailDetail(session: JMAPSession, id: String) async throws -> EmailDetail {
         guard let accountId = session.primaryMailAccountId else {
             throw JMAPError.missingAccountId
@@ -561,12 +585,24 @@ final class JMAPClient {
         }
     }
 
-    func downloadBlob(session: JMAPSession, blobId: String, name: String, type: String, allowRetry: Bool = true) async throws -> Data {
+    /// Streams a blob to `destination` instead of buffering it in memory (attachments can reach 50 MB).
+    func downloadBlob(
+        session: JMAPSession,
+        blobId: String,
+        name: String,
+        type: String,
+        to destination: URL,
+        allowRetry: Bool = true
+    ) async throws {
         guard let accountId = session.primaryMailAccountId else {
             throw JMAPError.missingAccountId
         }
-        let encodedName = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "attachment"
-        let encodedType = type.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "application/octet-stream"
+        // RFC 6570 simple expansion: every reserved character must be percent-encoded in each value.
+        let unreserved = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+        )
+        let encodedName = name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "attachment"
+        let encodedType = type.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "application%2Foctet-stream"
         let resolvedURLString = session.downloadUrl
             .replacingOccurrences(of: "{accountId}", with: accountId)
             .replacingOccurrences(of: "{blobId}", with: blobId)
@@ -584,20 +620,33 @@ final class JMAPClient {
         request.httpMethod = "GET"
         request.setValue(authHeader, forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await urlSession.data(for: request)
+        let (tempURL, response) = try await urlSession.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse else {
             throw JMAPError.httpError(-1, "无效下载响应")
         }
         if http.statusCode == 401 {
             if allowRetry, await refreshTokenHandler() {
-                return try await downloadBlob(session: session, blobId: blobId, name: name, type: type, allowRetry: false)
+                try await downloadBlob(
+                    session: session,
+                    blobId: blobId,
+                    name: name,
+                    type: type,
+                    to: destination,
+                    allowRetry: false
+                )
+                return
             }
             throw JMAPError.unauthorized
         }
         guard (200...299).contains(http.statusCode) else {
             throw JMAPError.httpError(http.statusCode, "附件下载失败")
         }
-        return data
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        try fm.moveItem(at: tempURL, to: destination)
     }
 
     func saveDraft(

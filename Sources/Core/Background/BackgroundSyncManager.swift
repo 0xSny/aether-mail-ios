@@ -74,112 +74,101 @@ final class BackgroundSyncManager: NSObject, UNUserNotificationCenterDelegate, @
         }
     }
 
+    /// Background refresh keeps its own Email state ("email_bg"), only used to detect new arrivals for
+    /// notifications. Advancing the foreground "email" state here would make the in-app list skip the
+    /// very messages that arrived while the app was suspended.
+    private static let backgroundEmailStateKey = "email_bg"
+    private static let maxNotificationsPerRun = 5
+
     func performBackgroundSync() async -> Bool {
         let accounts = KeychainStore.loadAccounts()
         let activeId = KeychainStore.loadActiveAccountId()
         guard let account = accounts.first(where: { $0.id == activeId }) ?? accounts.first else {
             return true
         }
-
-        let authHeader: String
-        switch account.auth {
-        case .basic:
-            authHeader = AuthManager.headerValue(for: account.auth)
-        case .oauth(let accessToken, let refreshToken, let expiresAt, let tokenEndpoint, let clientId):
-            if let expiresAt, expiresAt.timeIntervalSinceNow < 120, let refreshToken {
-                let oauth = await OAuthService()
-                if let refreshed = try? await oauth.refreshToken(
-                    tokenEndpoint: tokenEndpoint,
-                    clientId: clientId,
-                    refreshToken: refreshToken
-                ) {
-                    var updatedAccounts = accounts
-                    if let idx = updatedAccounts.firstIndex(where: { $0.id == account.id }) {
-                        updatedAccounts[idx].auth = .oauth(
-                            accessToken: refreshed.accessToken,
-                            refreshToken: refreshed.refreshToken,
-                            expiresAt: refreshed.expiresAt,
-                            tokenEndpoint: refreshed.tokenEndpoint,
-                            clientId: refreshed.clientId
-                        )
-                        KeychainStore.saveAccounts(updatedAccounts)
-                    }
-                    authHeader = "Bearer \(refreshed.accessToken)"
-                } else {
-                    authHeader = "Bearer \(accessToken)"
-                }
-            } else {
-                authHeader = "Bearer \(accessToken)"
-            }
-        }
+        let accountId = account.id
+        let cache = OfflineCacheStore.shared
 
         let client = JMAPClient(
-            authHeaderProvider: { authHeader },
-            refreshTokenHandler: { false }
+            authHeaderProvider: {
+                let current = (try? await TokenRefreshCoordinator.shared.validAccount(id: accountId, minValidity: 120)) ?? account
+                return AuthManager.headerValue(for: current.auth)
+            },
+            refreshTokenHandler: {
+                (try? await TokenRefreshCoordinator.shared.refreshAfterRejection(id: accountId, rejectedAccessToken: nil)) != nil
+            }
         )
 
         do {
             let session = try await client.fetchSession(serverURL: account.serverURL)
-            let (mailboxes, mbState) = try await client.fetchMailboxes(session: session)
-            await OfflineCacheStore.shared.saveMailboxes(accountId: account.id, mailboxes: mailboxes)
-            if let mbState {
-                await OfflineCacheStore.shared.saveSyncState(accountId: account.id, entityType: "mailbox", state: mbState)
-            }
+            let (mailboxes, _) = try await client.fetchMailboxes(session: session)
+            await cache.saveMailboxes(accountId: accountId, mailboxes: mailboxes)
 
             let inbox = mailboxes.first(where: { $0.role?.lowercased() == "inbox" })
             if let inbox {
                 updateBadgeCount(inbox.unreadEmails)
             }
 
-            let previousState = await OfflineCacheStore.shared.loadSyncState(accountId: account.id, entityType: "email")
-            var newlyArrived: [EmailSummary] = []
-
-            if let previousState {
-                do {
-                    let changes = try await client.fetchEmailChanges(session: session, sinceState: previousState)
-                    if !changes.destroyed.isEmpty {
-                        await OfflineCacheStore.shared.deleteEmailSummaries(accountId: account.id, ids: changes.destroyed)
-                    }
-                    let fetchIds = Array(Set(changes.created + changes.updated))
-                    if !fetchIds.isEmpty {
-                        let (summaries, newState) = try await client.fetchEmailSummaries(session: session, ids: fetchIds)
-                        await OfflineCacheStore.shared.upsertEmailSummaries(accountId: account.id, emails: summaries)
-                        if let newState {
-                            await OfflineCacheStore.shared.saveSyncState(accountId: account.id, entityType: "email", state: newState)
-                        }
-                        let createdSet = Set(changes.created)
-                        newlyArrived = summaries.filter {
-                            createdSet.contains($0.id)
-                            && $0.isUnread
-                            && (inbox == nil || $0.mailboxIds[inbox!.id] == true)
-                        }
-                    } else {
-                        await OfflineCacheStore.shared.saveSyncState(accountId: account.id, entityType: "email", state: changes.newState)
-                    }
-                } catch JMAPError.cannotCalculateChanges {
-                    if let inbox {
-                        let result = try await client.queryEmails(session: session, mailboxId: inbox.id, searchText: "", position: 0, limit: 25)
-                        await OfflineCacheStore.shared.upsertEmailSummaries(accountId: account.id, emails: result.emails)
-                        if let st = result.state {
-                            await OfflineCacheStore.shared.saveSyncState(accountId: account.id, entityType: "email", state: st)
-                        }
-                    }
+            guard let previousState = await cache.loadSyncState(accountId: accountId, entityType: Self.backgroundEmailStateKey) else {
+                // First run: remember where we are without notifying about the existing mailbox.
+                if let state = try await client.fetchEmailState(session: session) {
+                    await cache.saveSyncState(accountId: accountId, entityType: Self.backgroundEmailStateKey, state: state)
                 }
-            } else if let inbox {
-                let result = try await client.queryEmails(session: session, mailboxId: inbox.id, searchText: "", position: 0, limit: 25)
-                await OfflineCacheStore.shared.upsertEmailSummaries(accountId: account.id, emails: result.emails)
-                if let st = result.state {
-                    await OfflineCacheStore.shared.saveSyncState(accountId: account.id, entityType: "email", state: st)
-                }
+                return true
             }
 
-            for email in newlyArrived.prefix(5) {
+            var sinceState = previousState
+            var createdIds: [String] = []
+            do {
+                for _ in 0..<5 {
+                    let changes = try await client.fetchEmailChanges(session: session, sinceState: sinceState, maxChanges: 200)
+                    createdIds.append(contentsOf: changes.created)
+                    sinceState = changes.newState
+                    if !changes.hasMoreChanges { break }
+                }
+            } catch JMAPError.cannotCalculateChanges {
+                if let state = try await client.fetchEmailState(session: session) {
+                    await cache.saveSyncState(accountId: accountId, entityType: Self.backgroundEmailStateKey, state: state)
+                }
+                return true
+            }
+
+            var newlyArrived: [EmailSummary] = []
+            let recentIds = Array(createdIds.suffix(50))
+            if !recentIds.isEmpty {
+                let (summaries, _) = try await client.fetchEmailSummaries(session: session, ids: recentIds)
+                await cache.upsertEmailSummaries(accountId: accountId, emails: summaries)
+                newlyArrived = summaries
+                    .filter { summary in
+                        summary.isUnread && (inbox.map { summary.mailboxIds[$0.id] == true } ?? true)
+                    }
+                    .sorted { $0.receivedDate > $1.receivedDate }
+            }
+            await cache.saveSyncState(accountId: accountId, entityType: Self.backgroundEmailStateKey, state: sinceState)
+
+            for email in newlyArrived.prefix(Self.maxNotificationsPerRun) {
                 await postNewEmailNotification(email)
+            }
+            if newlyArrived.count > Self.maxNotificationsPerRun {
+                await postOverflowNotification(extraCount: newlyArrived.count - Self.maxNotificationsPerRun)
             }
             return true
         } catch {
             return false
         }
+    }
+
+    private func postOverflowNotification(extraCount: Int) async {
+        let content = UNMutableNotificationContent()
+        content.title = "Aether Mail"
+        content.body = "另有 \(extraCount) 封新邮件"
+        content.sound = nil
+        let request = UNNotificationRequest(
+            identifier: "email-overflow",
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     private func postNewEmailNotification(_ email: EmailSummary) async {
