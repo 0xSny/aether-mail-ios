@@ -13,7 +13,8 @@ struct EmailDetailView: View {
     @State private var errorMessage: String?
 
     @State private var allowRemoteImages = false
-    @State private var hasBlockedImages = false
+    /// Messages of the thread whose HTML referenced remote content that was blocked.
+    @State private var blockedImageMessageIds: Set<String> = []
     @State private var showFullRecipients = false
     @State private var messageHeights: [String: CGFloat] = [:]
 
@@ -98,7 +99,7 @@ struct EmailDetailView: View {
                             .padding(.bottom, 12)
                         }
 
-                        if hasBlockedImages && !allowRemoteImages {
+                        if !blockedImageMessageIds.isEmpty && !allowRemoteImages {
                             remoteImageBanner
                                 .padding(.horizontal, 16)
                                 .padding(.bottom, 12)
@@ -172,7 +173,7 @@ struct EmailDetailView: View {
         isLoading = true
         errorMessage = nil
         allowRemoteImages = false
-        hasBlockedImages = false
+        blockedImageMessageIds = []
         do {
             let primary = try await appState.fetchDetail(emailId: emailId)
             if let threadId = primary.threadId {
@@ -184,6 +185,7 @@ struct EmailDetailView: View {
             self.expandedMessageIds = [primary.id]
             isLoading = false
             if primary.isUnread {
+                setLocalKeyword("$seen", value: true, emailId: primary.id)
                 await appState.markRead(primary.id, isRead: true)
             }
         } catch {
@@ -220,7 +222,7 @@ struct EmailDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text((msg.bestTextBody ?? "点击展开查看此邮件").trimmingCharacters(in: .whitespacesAndNewlines))
+                    Text((msg.readableTextBody ?? "点击展开查看此邮件").trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -328,11 +330,21 @@ struct EmailDetailView: View {
                 get: { messageHeights[msg.id] ?? 220 },
                 set: { messageHeights[msg.id] = $0 }
             )
+            let blockedBinding = Binding<Bool>(
+                get: { blockedImageMessageIds.contains(msg.id) },
+                set: { blocked in
+                    if blocked {
+                        blockedImageMessageIds.insert(msg.id)
+                    } else {
+                        blockedImageMessageIds.remove(msg.id)
+                    }
+                }
+            )
             SafeHTMLWebView(
                 html: html,
                 allowRemoteImages: allowRemoteImages,
                 contentHeight: heightBinding,
-                hasBlockedImages: $hasBlockedImages
+                hasBlockedImages: blockedBinding
             )
             .frame(height: max(140, messageHeights[msg.id] ?? 220))
         } else if let text = msg.bestTextBody {
@@ -472,11 +484,7 @@ struct EmailDetailView: View {
                 title: detail.isFlagged ? "已标星" : "标星",
                 icon: detail.isFlagged ? "star.fill" : "star"
             ) {
-                Haptics.light()
-                Task {
-                    await appState.toggleFlag(detail.id)
-                    await load()
-                }
+                toggleFlag(detail)
             }
             actionButton(title: "删除", icon: "trash", role: .destructive) {
                 appState.scheduleDelete(ids: [detail.id])
@@ -486,6 +494,28 @@ struct EmailDetailView: View {
         .padding(.vertical, 8)
         .background(.ultraThinMaterial)
         .overlay(Divider().overlay(AetherTheme.hairline), alignment: .top)
+    }
+
+    /// Optimistic flag toggle on the open message only; reloading the whole thread would
+    /// flash the skeleton and re-render every HTML body.
+    private func toggleFlag(_ detail: EmailDetail) {
+        let newValue = !detail.isFlagged
+        setLocalKeyword("$flagged", value: newValue, emailId: detail.id)
+        Task {
+            let ok = await appState.batchSetFlag(ids: [detail.id], flagged: newValue)
+            if !ok {
+                setLocalKeyword("$flagged", value: !newValue, emailId: detail.id)
+            }
+        }
+    }
+
+    private func setLocalKeyword(_ keyword: String, value: Bool, emailId: String) {
+        guard let index = threadMessages.firstIndex(where: { $0.id == emailId }) else { return }
+        if value {
+            threadMessages[index].keywords[keyword] = true
+        } else {
+            threadMessages[index].keywords.removeValue(forKey: keyword)
+        }
     }
 
     private func actionButton(

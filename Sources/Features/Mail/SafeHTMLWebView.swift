@@ -18,6 +18,8 @@ struct SafeHTMLWebView: UIViewRepresentable {
         prefs.allowsContentJavaScript = false
         config.defaultWebpagePreferences = prefs
         config.dataDetectorTypes = [.link, .phoneNumber]
+        // No cookies or storage shared between messages (and nothing persisted for trackers).
+        config.websiteDataStore = .nonPersistent()
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -54,23 +56,33 @@ struct SafeHTMLWebView: UIViewRepresentable {
         var blockedCount = 0
 
         if !allowRemoteImages {
-            let pattern = #"(?i)(<img\b[^>]*?\s)src\s*=\s*(["'])(https?:\/\/[^"']+)\2"#
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let nsRange = NSRange(processed.startIndex..<processed.endIndex, in: processed)
-                blockedCount = regex.numberOfMatches(in: processed, range: nsRange)
+            let fullRange = NSRange(processed.startIndex..<processed.endIndex, in: processed)
+            // Any remote resource reference: src/srcset/background attributes or CSS url(...).
+            if let detector = try? NSRegularExpression(pattern: Self.remoteResourcePattern) {
+                blockedCount = detector.numberOfMatches(in: processed, range: fullRange)
+            }
+            // Strip <img src> so blocked images don't render as broken-image icons.
+            let imgPattern = #"(?i)(<img\b[^>]*?\s)src\s*=\s*(["'])(https?:\/\/[^"']+)\2"#
+            if let regex = try? NSRegularExpression(pattern: imgPattern) {
                 processed = regex.stringByReplacingMatches(
                     in: processed,
-                    range: nsRange,
+                    range: fullRange,
                     withTemplate: "$1data-blocked-src=$2$3$2"
                 )
             }
         }
+
+        // The policy is what actually enforces blocking; the regex above only improves rendering.
+        let csp = allowRemoteImages
+            ? "default-src 'none'; img-src * data: cid: blob:; style-src * 'unsafe-inline'; font-src * data:; media-src *; form-action 'none'"
+            : "default-src 'none'; img-src data: cid: blob:; style-src 'unsafe-inline'; font-src data:; form-action 'none'"
 
         let document = """
         <!doctype html>
         <html>
         <head>
         <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="\(csp)">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes">
         <meta name="color-scheme" content="light">
         <style>
@@ -114,6 +126,9 @@ struct SafeHTMLWebView: UIViewRepresentable {
         """
         return (document, blockedCount)
     }
+
+    private static let remoteResourcePattern =
+        #"(?i)(?:\b(?:src|srcset|background)\s*=\s*["']?\s*https?://|url\(\s*["']?\s*https?://)"#
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         @Binding var contentHeight: CGFloat

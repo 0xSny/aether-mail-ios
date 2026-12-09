@@ -116,38 +116,44 @@ final class AuthManager {
 
     func authorizationHeader(for accountId: UUID) async -> String? {
         guard let account = accounts.first(where: { $0.id == accountId }) else { return nil }
-        if case let .oauth(_, refreshToken, expiresAt, tokenEndpoint, clientId) = account.auth,
+        if case let .oauth(_, refreshToken, expiresAt, _, _) = account.auth,
+           refreshToken != nil,
            let expiresAt,
-           expiresAt.timeIntervalSinceNow < 60,
-           let refreshToken {
-            if let refreshed = try? await refreshOAuthAccount(
-                accountId: accountId,
-                tokenEndpoint: tokenEndpoint,
-                clientId: clientId,
-                refreshToken: refreshToken
-            ) {
+           expiresAt.timeIntervalSinceNow < 60 {
+            if let refreshed = try? await TokenRefreshCoordinator.shared.validAccount(id: accountId) {
+                applyRefreshedAuth(refreshed)
                 return Self.headerValue(for: refreshed.auth)
             }
         }
         return Self.headerValue(for: account.auth)
     }
 
-    func refreshActiveTokenIfNeeded() async -> Bool {
-        guard let account = activeAccount else { return false }
-        guard case let .oauth(_, refreshToken, _, tokenEndpoint, clientId) = account.auth,
-              let refreshToken else {
+    /// Called after the server answered 401. Returns true when a newer token is available to retry with.
+    func refreshToken(afterRejectionFor accountId: UUID) async -> Bool {
+        guard let account = accounts.first(where: { $0.id == accountId }),
+              case let .oauth(accessToken, _, _, _, _) = account.auth else {
             return false
         }
         do {
-            _ = try await refreshOAuthAccount(
-                accountId: account.id,
-                tokenEndpoint: tokenEndpoint,
-                clientId: clientId,
-                refreshToken: refreshToken
+            let refreshed = try await TokenRefreshCoordinator.shared.refreshAfterRejection(
+                id: accountId,
+                rejectedAccessToken: accessToken
             )
+            applyRefreshedAuth(refreshed)
             return true
         } catch {
             return false
+        }
+    }
+
+    /// Picks up tokens refreshed by background sync while the app was suspended.
+    func reloadFromKeychain() {
+        let stored = KeychainStore.loadAccounts()
+        // An empty read can mean the Keychain is temporarily unavailable; never log the user out for it.
+        guard !stored.isEmpty, stored != accounts else { return }
+        accounts = stored
+        if let activeAccountId, !stored.contains(where: { $0.id == activeAccountId }) {
+            self.activeAccountId = stored.first?.id
         }
     }
 
@@ -157,11 +163,17 @@ final class AuthManager {
     }
 
     func removeAccount(_ account: MailAccount) {
-        accounts.removeAll { $0.id == account.id }
-        KeychainStore.saveAccounts(accounts)
-        if activeAccountId == account.id {
-            activeAccountId = accounts.first?.id
+        var list = persistedAccounts()
+        list.removeAll { $0.id == account.id }
+        KeychainStore.saveAccounts(list)
+        accounts = list
+        if activeAccountId == account.id || !list.contains(where: { $0.id == activeAccountId }) {
+            activeAccountId = list.first?.id
             KeychainStore.saveActiveAccountId(activeAccountId)
+        }
+        let removedId = account.id
+        Task {
+            await OfflineCacheStore.shared.clearAccount(accountId: removedId)
         }
     }
 
@@ -183,55 +195,43 @@ final class AuthManager {
         }
     }
 
-    private func refreshOAuthAccount(
-        accountId: UUID,
-        tokenEndpoint: String,
-        clientId: String,
-        refreshToken: String
-    ) async throws -> MailAccount {
-        let result = try await oauthService.refreshToken(
-            tokenEndpoint: tokenEndpoint,
-            clientId: clientId,
-            refreshToken: refreshToken
-        )
-        guard let index = accounts.firstIndex(where: { $0.id == accountId }) else {
-            throw OAuthError.tokenExchangeFailed("找不到对应账号")
-        }
-        var updated = accounts[index]
-        updated.auth = .oauth(
-            accessToken: result.accessToken,
-            refreshToken: result.refreshToken,
-            expiresAt: result.expiresAt,
-            tokenEndpoint: result.tokenEndpoint,
-            clientId: result.clientId
-        )
-        accounts[index] = updated
-        KeychainStore.saveAccounts(accounts)
-        return updated
+    /// The token refresher persists straight to the Keychain, so start every write from what is stored there.
+    private func persistedAccounts() -> [MailAccount] {
+        let stored = KeychainStore.loadAccounts()
+        return stored.isEmpty ? accounts : stored
+    }
+
+    private func applyRefreshedAuth(_ refreshed: MailAccount) {
+        guard let index = accounts.firstIndex(where: { $0.id == refreshed.id }),
+              accounts[index].auth != refreshed.auth else { return }
+        accounts[index].auth = refreshed.auth
     }
 
     private func upsertAndActivate(_ account: MailAccount) {
-        if let existingIndex = accounts.firstIndex(where: {
+        var list = persistedAccounts()
+        let newActiveId: UUID
+        if let existingIndex = list.firstIndex(where: {
             $0.email.lowercased() == account.email.lowercased() &&
             $0.serverURL.lowercased() == account.serverURL.lowercased()
         }) {
-            let preservedId = accounts[existingIndex].id
-            let merged = MailAccount(
+            let preservedId = list[existingIndex].id
+            list[existingIndex] = MailAccount(
                 id: preservedId,
                 displayName: account.displayName,
                 email: account.email,
                 serverURL: account.serverURL,
                 auth: account.auth,
-                createdAt: accounts[existingIndex].createdAt
+                createdAt: list[existingIndex].createdAt
             )
-            accounts[existingIndex] = merged
-            activeAccountId = preservedId
+            newActiveId = preservedId
         } else {
-            accounts.append(account)
-            activeAccountId = account.id
+            list.append(account)
+            newActiveId = account.id
         }
-        KeychainStore.saveAccounts(accounts)
-        KeychainStore.saveActiveAccountId(activeAccountId)
+        KeychainStore.saveAccounts(list)
+        KeychainStore.saveActiveAccountId(newActiveId)
+        accounts = list
+        activeAccountId = newActiveId
     }
 
     nonisolated static func headerValue(for auth: AuthMethod) -> String {

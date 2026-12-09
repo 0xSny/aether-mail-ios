@@ -137,6 +137,28 @@ struct EmailSummary: Identifiable, Hashable, Codable, Sendable {
     let subject: String?
     let preview: String?
     let hasAttachment: Bool?
+    /// Parsed once at decode time: ISO 8601 parsing is slow and this value is read on every sort and row render.
+    let receivedDate: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, threadId, mailboxIds, keywords, size, receivedAt, from, to, subject, preview, hasAttachment
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        threadId = try container.decodeIfPresent(String.self, forKey: .threadId)
+        mailboxIds = try container.decodeIfPresent([String: Bool].self, forKey: .mailboxIds) ?? [:]
+        keywords = try container.decodeIfPresent([String: Bool].self, forKey: .keywords) ?? [:]
+        size = try container.decodeIfPresent(Int.self, forKey: .size)
+        receivedAt = try container.decode(String.self, forKey: .receivedAt)
+        from = try container.decodeIfPresent([EmailAddress].self, forKey: .from)
+        to = try container.decodeIfPresent([EmailAddress].self, forKey: .to)
+        subject = try container.decodeIfPresent(String.self, forKey: .subject)
+        preview = try container.decodeIfPresent(String.self, forKey: .preview)
+        hasAttachment = try container.decodeIfPresent(Bool.self, forKey: .hasAttachment)
+        receivedDate = JMAPDateParser.parse(receivedAt) ?? .distantPast
+    }
 
     var isUnread: Bool {
         keywords["$seen"] != true
@@ -161,10 +183,6 @@ struct EmailSummary: Identifiable, Hashable, Codable, Sendable {
     var displaySubject: String {
         let trimmed = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? "(无主题)" : trimmed
-    }
-
-    var receivedDate: Date {
-        JMAPDateParser.parse(receivedAt) ?? .distantPast
     }
 }
 
@@ -233,6 +251,65 @@ struct EmailDetail: Identifiable, Codable, Sendable {
             }
         }
         return nil
+    }
+
+    /// Plain-text body for quoting and previews; falls back to a tag-stripped HTML body for HTML-only mail.
+    var readableTextBody: String? {
+        if let text = bestTextBody {
+            return text
+        }
+        if let html = bestHTMLBody {
+            let text = HTMLText.plainText(fromHTML: html)
+            return text.isEmpty ? nil : text
+        }
+        return nil
+    }
+
+    /// Attachments that already live on the server and can be re-attached by blobId (forward / edit draft).
+    var reusableAttachments: [UploadedAttachment] {
+        (attachments ?? []).compactMap { part in
+            guard let blobId = part.blobId else { return nil }
+            return UploadedAttachment(
+                blobId: blobId,
+                name: part.name ?? "attachment",
+                mimeType: part.type ?? "application/octet-stream",
+                size: part.size ?? 0
+            )
+        }
+    }
+}
+
+enum HTMLText {
+    private static let entities: [(String, String)] = [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+        ("&amp;", "&") // must stay last so "&amp;lt;" is not decoded twice
+    ]
+
+    static func plainText(fromHTML html: String) -> String {
+        var text = html
+        text = text.replacingOccurrences(
+            of: #"(?is)<(style|script|head|title)\b[^>]*>.*?</\1\s*>"#,
+            with: "",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(
+            of: #"(?i)</(p|div|tr|li|h[1-6]|blockquote|table)\s*>"#,
+            with: "\n",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        for (entity, replacement) in entities {
+            text = text.replacingOccurrences(of: entity, with: replacement, options: .caseInsensitive)
+        }
+        text = text.replacingOccurrences(of: #"[ \t]+\n"#, with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

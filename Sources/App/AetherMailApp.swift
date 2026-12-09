@@ -44,6 +44,8 @@ struct AetherMailApp: App {
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .active:
+                    // Background refresh may have rotated OAuth tokens while the app was suspended.
+                    authManager.reloadFromKeychain()
                     if authManager.activeAccount != nil {
                         appState.startLiveSync()
                         Task { await appState.incrementalSync() }
@@ -52,6 +54,7 @@ struct AetherMailApp: App {
                         Task { await lockManager.authenticate() }
                     }
                 case .background:
+                    appState.flushPendingUndo()
                     appState.stopLiveSync()
                     lockManager.lockIfEnabled()
                     BackgroundSyncManager.shared.scheduleNextRefresh()

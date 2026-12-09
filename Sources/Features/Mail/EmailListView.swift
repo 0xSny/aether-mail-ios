@@ -7,8 +7,12 @@ struct EmailListView: View {
     @Binding var selectedIds: Set<String>
     var onContextCompose: (ComposeMode) -> Void
 
+    /// Last query actually sent to the server, so the debounce does not re-query unchanged text.
+    @State private var lastSearchedQuery = ""
+
     var body: some View {
         @Bindable var state = appState
+        let visibleEmails = appState.filteredEmails
 
         ZStack {
             AetherTheme.background.ignoresSafeArea()
@@ -27,7 +31,7 @@ struct EmailListView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                } else if appState.filteredEmails.isEmpty {
+                } else if visibleEmails.isEmpty {
                     ContentUnavailableView {
                         Label(
                             appState.activeFilter == .all ? "暂无邮件" : "无匹配筛选的邮件",
@@ -78,7 +82,7 @@ struct EmailListView: View {
                             .listRowBackground(AetherTheme.surface)
                         }
 
-                        ForEach(appState.filteredEmails) { email in
+                        ForEach(visibleEmails) { email in
                             let threadCount = email.threadId.flatMap { appState.threadCounts[$0] } ?? 1
                             let isSelected = selectedIds.contains(email.id)
                             Button {
@@ -242,12 +246,19 @@ struct EmailListView: View {
         }
         .searchable(text: $state.searchQuery, prompt: "搜索主题、发件人或正文")
         .onSubmit(of: .search) {
+            lastSearchedQuery = appState.searchQuery
             Task { await appState.loadEmails(reset: true) }
         }
-        .onChange(of: appState.searchQuery) { _, newValue in
-            if newValue.isEmpty {
-                Task { await appState.loadEmails(reset: true) }
+        .task(id: appState.searchQuery) {
+            // Search as you type, debounced; clearing the field restores the folder immediately.
+            let query = appState.searchQuery
+            guard query != lastSearchedQuery else { return }
+            if !query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(450))
             }
+            guard !Task.isCancelled, query == appState.searchQuery, query != lastSearchedQuery else { return }
+            lastSearchedQuery = query
+            await appState.loadEmails(reset: true)
         }
     }
 

@@ -60,6 +60,12 @@ struct ComposeView: View {
     @State private var references: [String]?
 
     @State private var pendingAttachments: [PendingAttachment] = []
+    /// Attachments already on the server (editing a draft, forwarding): re-attached by blobId.
+    @State private var carriedAttachments: [UploadedAttachment] = []
+    /// Uploads that already succeeded, so a failed send/save retry does not upload them again.
+    @State private var uploadedByPendingId: [UUID: UploadedAttachment] = [:]
+    @State private var contactSuggestions: [EmailAddress] = []
+    @State private var didPrefill = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showDiscardDialog = false
@@ -86,6 +92,7 @@ struct ComposeView: View {
 
     private var totalAttachmentBytes: Int {
         pendingAttachments.reduce(0) { $0 + $1.data.count }
+            + carriedAttachments.reduce(0) { $0 + $1.size }
     }
 
     private var hasAnyToInput: Bool {
@@ -97,6 +104,7 @@ struct ComposeView: View {
             || !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !pendingAttachments.isEmpty
+            || !carriedAttachments.isEmpty
     }
 
     var body: some View {
@@ -110,7 +118,7 @@ struct ComposeView: View {
                             label: "收件人",
                             recipients: $toRecipients,
                             draftInput: $toDraft,
-                            suggestions: appState.knownContacts,
+                            suggestions: contactSuggestions,
                             trailingAccessory: AnyView(
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.18)) {
@@ -134,7 +142,7 @@ struct ComposeView: View {
                                 label: "抄送",
                                 recipients: $ccRecipients,
                                 draftInput: $ccDraft,
-                                suggestions: appState.knownContacts
+                                suggestions: contactSuggestions
                             )
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
@@ -145,7 +153,7 @@ struct ComposeView: View {
                                 label: "密送",
                                 recipients: $bccRecipients,
                                 draftInput: $bccDraft,
-                                suggestions: appState.knownContacts
+                                suggestions: contactSuggestions
                             )
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
@@ -186,7 +194,7 @@ struct ComposeView: View {
 
                         Divider().overlay(AetherTheme.hairline)
 
-                        if !pendingAttachments.isEmpty {
+                        if !pendingAttachments.isEmpty || !carriedAttachments.isEmpty {
                             attachmentStrip
                             Divider().overlay(AetherTheme.hairline)
                         }
@@ -269,7 +277,7 @@ struct ComposeView: View {
                         Label("文件", systemImage: "paperclip")
                     }
 
-                    if !pendingAttachments.isEmpty {
+                    if !pendingAttachments.isEmpty || !carriedAttachments.isEmpty {
                         Text("\(ByteCountFormatter.string(fromByteCount: Int64(totalAttachmentBytes), countStyle: .file)) / 50MB")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -314,35 +322,16 @@ struct ComposeView: View {
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(pendingAttachments) { item in
-                    let style = AetherTheme.attachmentStyle(for: item.name, mimeType: item.mimeType)
-                    HStack(spacing: 6) {
-                        Image(systemName: style.icon)
-                            .foregroundStyle(style.color)
-                        Text(item.name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                            .frame(maxWidth: 140)
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.data.count), countStyle: .file))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Button {
-                            Haptics.light()
-                            pendingAttachments.removeAll { $0.id == item.id }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
+                ForEach(carriedAttachments) { item in
+                    attachmentChip(name: item.name, mimeType: item.mimeType, size: item.size) {
+                        carriedAttachments.removeAll { $0.id == item.id }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(AetherTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(AetherTheme.border, lineWidth: 1)
-                    )
+                }
+                ForEach(pendingAttachments) { item in
+                    attachmentChip(name: item.name, mimeType: item.mimeType, size: item.data.count) {
+                        pendingAttachments.removeAll { $0.id == item.id }
+                        uploadedByPendingId[item.id] = nil
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -350,14 +339,60 @@ struct ComposeView: View {
         }
     }
 
+    private func attachmentChip(
+        name: String,
+        mimeType: String,
+        size: Int,
+        onRemove: @escaping () -> Void
+    ) -> some View {
+        let style = AetherTheme.attachmentStyle(for: name, mimeType: mimeType)
+        return HStack(spacing: 6) {
+            Image(systemName: style.icon)
+                .foregroundStyle(style.color)
+            Text(name)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .frame(maxWidth: 140)
+            if size > 0 {
+                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                Haptics.light()
+                onRemove()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(AetherTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AetherTheme.border, lineWidth: 1)
+        )
+    }
+
     private func prefill() {
+        // onAppear can fire again (e.g. after the file importer closes); never overwrite edits.
+        guard !didPrefill else { return }
+        didPrefill = true
+        contactSuggestions = appState.knownContacts
+
         if selectedIdentityId.isEmpty {
             selectedIdentityId = availableIdentities.first?.id ?? ""
         }
+        let myEmails = Set(availableIdentities.map { $0.email.lowercased() })
+
         switch mode {
         case .new:
             break
         case .reply(let detail):
+            selectIdentity(matching: detail)
             if let target = detail.replyTo?.first ?? detail.from?.first {
                 toRecipients = [target.email]
             }
@@ -366,10 +401,14 @@ struct ComposeView: View {
             references = (detail.references ?? []) + (detail.messageId ?? [])
             bodyText = quotedBlock(from: detail)
         case .replyAll(let detail):
-            let myEmail = activeIdentity?.email.lowercased()
+            selectIdentity(matching: detail)
             let allTargets = (detail.replyTo ?? detail.from ?? []) + (detail.to ?? [])
-            toRecipients = deduplicatedEmails(allTargets, excluding: myEmail)
-            let uniqueCc = deduplicatedEmails(detail.cc ?? [], excluding: myEmail)
+            toRecipients = deduplicatedEmails(allTargets, excluding: myEmails)
+            if toRecipients.isEmpty, let sender = detail.from?.first {
+                // Replying to a message we sent ourselves: keep the original sender.
+                toRecipients = [sender.email]
+            }
+            let uniqueCc = deduplicatedEmails(detail.cc ?? [], excluding: myEmails.union(toRecipients.map { $0.lowercased() }))
             if !uniqueCc.isEmpty {
                 ccRecipients = uniqueCc
                 showCcBcc = true
@@ -379,10 +418,16 @@ struct ComposeView: View {
             references = (detail.references ?? []) + (detail.messageId ?? [])
             bodyText = quotedBlock(from: detail)
         case .forward(let detail):
+            selectIdentity(matching: detail)
             subject = prefixedSubject(detail.displaySubject, prefix: "Fwd:")
-            bodyText = "\n\n---------- 转发邮件 ----------\n发件人：\(detail.displaySender.formatted)\n时间：\(detail.receivedDate.formatted())\n主题：\(detail.displaySubject)\n\n" + (detail.bestTextBody ?? "")
+            bodyText = "\n\n---------- 转发邮件 ----------\n发件人：\(detail.displaySender.formatted)\n时间：\(detail.receivedDate.formatted())\n主题：\(detail.displaySubject)\n\n" + (detail.readableTextBody ?? "")
+            carriedAttachments = detail.reusableAttachments
         case .editDraft(let detail):
             existingDraftId = detail.id
+            if let fromEmail = detail.from?.first?.email.lowercased(),
+               let identity = availableIdentities.first(where: { $0.email.lowercased() == fromEmail }) {
+                selectedIdentityId = identity.id
+            }
             toRecipients = (detail.to ?? []).map(\.email)
             ccRecipients = (detail.cc ?? []).map(\.email)
             bccRecipients = (detail.bcc ?? []).map(\.email)
@@ -390,9 +435,22 @@ struct ComposeView: View {
                 showCcBcc = true
             }
             subject = detail.subject ?? ""
-            bodyText = detail.bestTextBody ?? ""
+            bodyText = detail.readableTextBody ?? ""
             inReplyTo = detail.inReplyTo
             references = detail.references
+            // Saving or sending destroys the old draft, so its attachments must be carried over.
+            carriedAttachments = detail.reusableAttachments
+        }
+    }
+
+    /// Answer from the address the original message was sent to, when it is one of our identities.
+    private func selectIdentity(matching detail: EmailDetail) {
+        let recipients = ((detail.to ?? []) + (detail.cc ?? []) + (detail.bcc ?? [])).map { $0.email.lowercased() }
+        for address in recipients {
+            if let identity = availableIdentities.first(where: { $0.email.lowercased() == address }) {
+                selectedIdentityId = identity.id
+                return
+            }
         }
     }
 
@@ -440,18 +498,34 @@ struct ComposeView: View {
     }
 
     private func uploadAllAttachments() async throws -> [UploadedAttachment] {
-        guard !pendingAttachments.isEmpty else { return [] }
-        var uploaded: [UploadedAttachment] = []
+        var uploaded = carriedAttachments
         for (index, item) in pendingAttachments.enumerated() {
+            if let done = uploadedByPendingId[item.id] {
+                uploaded.append(done)
+                continue
+            }
             statusText = "正在上传附件 (\(index + 1)/\(pendingAttachments.count))..."
             let blob = try await appState.uploadAttachment(
                 data: item.data,
                 filename: item.name,
                 mimeType: item.mimeType
             )
+            uploadedByPendingId[item.id] = blob
             uploaded.append(blob)
         }
         return uploaded
+    }
+
+    /// Recipient tokens and typed text that are not valid addresses (shown in red in the field).
+    private func invalidAddresses() -> [String] {
+        let tokens = toRecipients + ccRecipients + bccRecipients
+        let typed = [toDraft, ccDraft, bccDraft].flatMap { draft in
+            draft
+                .split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "，" || $0 == " " })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return (tokens + typed).filter { !RecipientTokenField.isValidEmail($0) }
     }
 
     private func collectAddresses(tokens: [String], draft: String) -> [EmailAddress] {
@@ -501,6 +575,12 @@ struct ComposeView: View {
             errorMessage = "未找到可用的发件身份"
             return
         }
+        let invalid = invalidAddresses()
+        guard invalid.isEmpty else {
+            Haptics.error()
+            errorMessage = "以下地址无效，请修改后再发送：" + invalid.joined(separator: "、")
+            return
+        }
         let toList = collectAddresses(tokens: toRecipients, draft: toDraft)
         guard !toList.isEmpty else {
             Haptics.error()
@@ -543,7 +623,7 @@ struct ComposeView: View {
     }
 
     private func quotedBlock(from detail: EmailDetail) -> String {
-        let content = detail.bestTextBody ?? ""
+        let content = detail.readableTextBody ?? ""
         let quoted = content
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { "> \($0)" }
@@ -551,12 +631,12 @@ struct ComposeView: View {
         return "\n\n在 \(detail.receivedDate.formatted())，\(detail.displaySender.formatted) 写道：\n\(quoted)"
     }
 
-    private func deduplicatedEmails(_ list: [EmailAddress], excluding excluded: String?) -> [String] {
+    private func deduplicatedEmails(_ list: [EmailAddress], excluding excluded: Set<String>) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for item in list {
             let lower = item.email.lowercased()
-            if lower == excluded || seen.contains(lower) { continue }
+            if excluded.contains(lower) || seen.contains(lower) { continue }
             seen.insert(lower)
             result.append(item.email)
         }

@@ -38,6 +38,7 @@ actor OfflineCacheStore {
         guard sqlite3_open(url.path, &handle) == SQLITE_OK, let handle else {
             return nil
         }
+        sqlite3_busy_timeout(handle, 3000)
 
         let statements = [
             "PRAGMA journal_mode=WAL;",
@@ -259,20 +260,40 @@ actor OfflineCacheStore {
         limit: Int = 200
     ) -> [EmailSummary] {
         guard let db else { return [] }
-        let sql = """
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Filter mailbox membership inside SQLite (JSON1 is built into iOS 17's SQLite), so folders whose
+        // mail is older than the newest few hundred messages of the account still load from cache.
+        let filteredSQL = """
         SELECT payload FROM email_summaries
-        WHERE account_id = ?
+        WHERE account_id = ?1
+          AND EXISTS (
+            SELECT 1 FROM json_each(email_summaries.payload, '$.mailboxIds')
+            WHERE json_each.key = ?2 AND json_each.value = 1
+          )
         ORDER BY received_at DESC
-        LIMIT ?;
+        LIMIT ?3;
         """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        if sqlite3_prepare_v2(db, filteredSQL, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, accountId.uuidString, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, mailboxId, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 3, Int32(query.isEmpty ? limit : max(limit * 10, 2000)))
+        } else {
+            sqlite3_finalize(stmt)
+            stmt = nil
+            let legacySQL = """
+            SELECT payload FROM email_summaries
+            WHERE account_id = ?
+            ORDER BY received_at DESC
+            LIMIT ?;
+            """
+            guard sqlite3_prepare_v2(db, legacySQL, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            sqlite3_bind_text(stmt, 1, accountId.uuidString, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, Int32(max(limit * 10, 2000)))
+        }
         defer { sqlite3_finalize(stmt) }
 
-        sqlite3_bind_text(stmt, 1, accountId.uuidString, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_int(stmt, 2, Int32(max(limit * 3, 300)))
-
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var result: [EmailSummary] = []
 
         while sqlite3_step(stmt) == SQLITE_ROW {
@@ -338,6 +359,42 @@ actor OfflineCacheStore {
             return nil
         }
         return try? decoder.decode(EmailDetail.self, from: data)
+    }
+
+    /// Keeps the cache bounded: newest `keepSummaries` list rows and `keepDetails` most recently opened bodies.
+    func prune(accountId: UUID, keepSummaries: Int = 5000, keepDetails: Int = 300) {
+        guard let db else { return }
+        let statements: [(String, Int)] = [
+            (
+                """
+                DELETE FROM email_summaries WHERE account_id = ?1 AND email_id NOT IN (
+                    SELECT email_id FROM email_summaries WHERE account_id = ?1
+                    ORDER BY received_at DESC LIMIT ?2
+                );
+                """,
+                keepSummaries
+            ),
+            (
+                """
+                DELETE FROM email_details WHERE account_id = ?1 AND email_id NOT IN (
+                    SELECT email_id FROM email_details WHERE account_id = ?1
+                    ORDER BY cached_at DESC LIMIT ?2
+                );
+                """,
+                keepDetails
+            )
+        ]
+        for (sql, keep) in statements {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                sqlite3_finalize(stmt)
+                continue
+            }
+            sqlite3_bind_text(stmt, 1, accountId.uuidString, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, Int32(keep))
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+        }
     }
 
     func clearAccount(accountId: UUID) {

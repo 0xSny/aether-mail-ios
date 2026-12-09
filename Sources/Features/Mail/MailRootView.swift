@@ -159,6 +159,8 @@ struct MailRootView: View {
                     UndoToastView(banner: undo, duration: AppState.undoDuration) {
                         appState.cancelUndo()
                     }
+                    // A new toast must restart its countdown bar instead of reusing the old view state.
+                    .id(undo.id)
                     .padding(.bottom, isEditMode ? 70 : 18)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))

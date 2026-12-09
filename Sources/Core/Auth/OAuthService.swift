@@ -122,7 +122,11 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
 
         if let error = queryMap["error"] {
             let rawDesc = queryMap["error_description"] ?? error
-            let readable = rawDesc.replacingOccurrences(of: "+", with: " ")
+            var readable = rawDesc.replacingOccurrences(of: "+", with: " ")
+            if Self.isClientRejection(error) {
+                Self.forgetRegisteredClient(serverBaseURL: serverBaseURL)
+                readable += "（已重置客户端注册，请重新登录）"
+            }
             throw OAuthError.invalidCallback(readable)
         }
         guard queryMap["state"] == state else {
@@ -132,15 +136,21 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
             throw OAuthError.invalidCallback("回调缺少 authorization code")
         }
 
-        return try await exchangeCode(
-            tokenEndpoint: metadata.tokenEndpoint,
-            clientId: clientId,
-            code: code,
-            codeVerifier: codeVerifier
-        )
+        do {
+            return try await exchangeCode(
+                tokenEndpoint: metadata.tokenEndpoint,
+                clientId: clientId,
+                code: code,
+                codeVerifier: codeVerifier
+            )
+        } catch OAuthError.tokenExchangeFailed(let detail) where Self.isClientRejection(detail) {
+            // The server no longer knows the cached dynamically registered client: register again next time.
+            Self.forgetRegisteredClient(serverBaseURL: serverBaseURL)
+            throw OAuthError.tokenExchangeFailed(detail + "（已重置客户端注册，请重新登录）")
+        }
     }
 
-    func refreshToken(
+    nonisolated static func refreshToken(
         tokenEndpoint: String,
         clientId: String,
         refreshToken: String
@@ -171,8 +181,20 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         }
     }
 
+    private nonisolated static func clientCacheKey(serverBaseURL: String) -> String {
+        "oauth_registered_client_id_v3_\(serverBaseURL.lowercased())"
+    }
+
+    private nonisolated static func forgetRegisteredClient(serverBaseURL: String) {
+        UserDefaults.standard.removeObject(forKey: clientCacheKey(serverBaseURL: serverBaseURL))
+    }
+
+    private nonisolated static func isClientRejection(_ text: String) -> Bool {
+        text.contains("invalid_client") || text.contains("unauthorized_client")
+    }
+
     private func resolveClientId(serverBaseURL: String, metadata: OAuthServerMetadata) async throws -> String {
-        let cacheKey = "oauth_registered_client_id_v3_\(serverBaseURL.lowercased())"
+        let cacheKey = Self.clientCacheKey(serverBaseURL: serverBaseURL)
         if let cached = UserDefaults.standard.string(forKey: cacheKey), !cached.isEmpty {
             return cached
         }
@@ -252,7 +274,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         code: String,
         codeVerifier: String
     ) async throws -> OAuthTokenResult {
-        try await postTokenRequest(
+        try await Self.postTokenRequest(
             tokenEndpoint: tokenEndpoint,
             clientId: clientId,
             parameters: [
@@ -266,7 +288,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         )
     }
 
-    private func postTokenRequest(
+    private nonisolated static func postTokenRequest(
         tokenEndpoint: String,
         clientId: String,
         parameters: [String: String],
@@ -277,11 +299,10 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 30
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-        var components = URLComponents()
-        components.queryItems = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
-        request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = FormURLEncoding.encode(parameters)
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -328,6 +349,26 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         var bytes = [UInt8](repeating: 0, count: byteCount)
         _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
         return Data(bytes).base64URLEncodedString()
+    }
+}
+
+/// application/x-www-form-urlencoded needs "+", "/", "=" and "&" escaped inside values;
+/// URLComponents leaves "+" alone, which servers decode as a space and corrupts tokens.
+private enum FormURLEncoding {
+    static let allowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    static func encode(_ parameters: [String: String]) -> Data? {
+        parameters
+            .sorted { $0.key < $1.key }
+            .map { key, value in
+                let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+                let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+                return "\(k)=\(v)"
+            }
+            .joined(separator: "&")
+            .data(using: .utf8)
     }
 }
 
