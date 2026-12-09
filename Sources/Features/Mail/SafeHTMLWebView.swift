@@ -5,7 +5,6 @@ import WebKit
 struct SafeHTMLWebView: UIViewRepresentable {
     let html: String
     let allowRemoteImages: Bool
-    var forceLightPaper: Bool = false
     @Binding var contentHeight: CGFloat
     @Binding var hasBlockedImages: Bool
 
@@ -33,14 +32,13 @@ struct SafeHTMLWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        let signature = "\(allowRemoteImages)-\(forceLightPaper)-\(html.hashValue)"
+        let signature = "\(allowRemoteImages)-\(html.hashValue)"
         guard context.coordinator.lastSignature != signature else { return }
         context.coordinator.lastSignature = signature
 
         let prepared = Self.prepareHTML(
             rawHTML: html,
-            allowRemoteImages: allowRemoteImages,
-            forceLightPaper: forceLightPaper
+            allowRemoteImages: allowRemoteImages
         )
         DispatchQueue.main.async {
             hasBlockedImages = prepared.blockedCount > 0
@@ -50,8 +48,7 @@ struct SafeHTMLWebView: UIViewRepresentable {
 
     private static func prepareHTML(
         rawHTML: String,
-        allowRemoteImages: Bool,
-        forceLightPaper: Bool
+        allowRemoteImages: Bool
     ) -> (document: String, blockedCount: Int) {
         var processed = rawHTML
         var blockedCount = 0
@@ -69,64 +66,20 @@ struct SafeHTMLWebView: UIViewRepresentable {
             }
         }
 
-        let colorSchemeMeta = forceLightPaper ? "light" : "light dark"
-        let paperCSS: String
-        if forceLightPaper {
-            paperCSS = """
-            html, body {
-              background: #ffffff;
-              color: #111827;
-              padding: 12px;
-              border-radius: 12px;
-            }
-            a { color: #4f46e5; }
-            blockquote {
-              border-left: 3px solid #6366f1;
-              margin-left: 0;
-              padding-left: 12px;
-              color: #4b5563;
-            }
-            """
-        } else {
-            paperCSS = """
-            html, body {
-              background: transparent;
-              padding: 0;
-            }
-            @media (prefers-color-scheme: dark) {
-              body { color: #e5e7eb; }
-              a { color: #38bdf8; }
-              blockquote {
-                border-left: 3px solid #6366f1;
-                margin-left: 0;
-                padding-left: 12px;
-                color: #9ca3af;
-              }
-            }
-            @media (prefers-color-scheme: light) {
-              body { color: #111827; }
-              a { color: #4f46e5; }
-              blockquote {
-                border-left: 3px solid #6366f1;
-                margin-left: 0;
-                padding-left: 12px;
-                color: #4b5563;
-              }
-            }
-            """
-        }
-
         let document = """
         <!doctype html>
         <html>
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes">
-        <meta name="color-scheme" content="\(colorSchemeMeta)">
+        <meta name="color-scheme" content="light">
         <style>
-          :root { color-scheme: \(colorSchemeMeta); }
+          :root { color-scheme: light; }
           html, body {
             margin: 0;
+            padding: 0;
+            background: transparent;
+            color: #111827;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
             font-size: 15px;
             line-height: 1.6;
@@ -134,7 +87,13 @@ struct SafeHTMLWebView: UIViewRepresentable {
             overflow-wrap: anywhere;
             box-sizing: border-box;
           }
-          \(paperCSS)
+          a { color: #4f46e5; }
+          blockquote {
+            border-left: 3px solid #6366f1;
+            margin-left: 0;
+            padding-left: 12px;
+            color: #4b5563;
+          }
           img {
             max-width: 100% !important;
             height: auto !important;

@@ -13,5 +13,6 @@
   "response_types": [
     "code"
   ],
-  "token_endpoint_auth_method": "none"
+  "token_endpoint_auth_method": "none",
+  "scope": "openid offline_access urn:ietf:params:oauth:scope:mail"
 }

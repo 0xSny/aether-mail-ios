@@ -62,6 +62,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
     static let defaultClientMetadataURL = "https://0xSny.github.io/aether-mail-ios/oauth-client.json"
     static let callbackScheme = "com.sny.aethermail"
     static let redirectURI = "com.sny.aethermail://oauth/callback"
+    static let requestedScope = "openid offline_access urn:ietf:params:oauth:scope:mail"
 
     private var activeSession: ASWebAuthenticationSession?
 
@@ -95,7 +96,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
-            URLQueryItem(name: "scope", value: "openid offline_access urn:ietf:params:oauth:scope:mail"),
+            URLQueryItem(name: "scope", value: Self.requestedScope),
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256")
@@ -120,8 +121,9 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
         )
 
         if let error = queryMap["error"] {
-            let desc = queryMap["error_description"] ?? error
-            throw OAuthError.invalidCallback(desc)
+            let rawDesc = queryMap["error_description"] ?? error
+            let readable = rawDesc.replacingOccurrences(of: "+", with: " ")
+            throw OAuthError.invalidCallback(readable)
         }
         guard queryMap["state"] == state else {
             throw OAuthError.stateMismatch
@@ -170,7 +172,7 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
     }
 
     private func resolveClientId(serverBaseURL: String, metadata: OAuthServerMetadata) async throws -> String {
-        let cacheKey = "oauth_registered_client_id_v2_\(serverBaseURL.lowercased())"
+        let cacheKey = "oauth_registered_client_id_v3_\(serverBaseURL.lowercased())"
         if let cached = UserDefaults.standard.string(forKey: cacheKey), !cached.isEmpty {
             return cached
         }
@@ -186,7 +188,8 @@ final class OAuthService: NSObject, ASWebAuthenticationPresentationContextProvid
                 "redirect_uris": [Self.redirectURI],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
-                "token_endpoint_auth_method": "none"
+                "token_endpoint_auth_method": "none",
+                "scope": Self.requestedScope
             ]
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

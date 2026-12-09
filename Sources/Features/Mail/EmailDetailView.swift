@@ -2,7 +2,6 @@ import SwiftUI
 
 struct EmailDetailView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let emailId: String
@@ -15,7 +14,6 @@ struct EmailDetailView: View {
 
     @State private var allowRemoteImages = false
     @State private var hasBlockedImages = false
-    @State private var forceLightPaper = false
     @State private var showFullRecipients = false
     @State private var messageHeights: [String: CGFloat] = [:]
 
@@ -135,16 +133,6 @@ struct EmailDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if colorScheme == .dark, primaryDetail?.bestHTMLBody != nil {
-                    Button {
-                        Haptics.selection()
-                        forceLightPaper.toggle()
-                    } label: {
-                        Image(systemName: forceLightPaper ? "moon.fill" : "sun.max")
-                    }
-                    .accessibilityLabel(forceLightPaper ? "切回深色阅读" : "切为亮纸阅读")
-                }
-
                 if onNavigateToEmail != nil {
                     Button {
                         if let prev = prevEmailId {
@@ -185,7 +173,6 @@ struct EmailDetailView: View {
         errorMessage = nil
         allowRemoteImages = false
         hasBlockedImages = false
-        forceLightPaper = false
         do {
             let primary = try await appState.fetchDetail(emailId: emailId)
             if let threadId = primary.threadId {
@@ -344,7 +331,6 @@ struct EmailDetailView: View {
             SafeHTMLWebView(
                 html: html,
                 allowRemoteImages: allowRemoteImages,
-                forceLightPaper: forceLightPaper,
                 contentHeight: heightBinding,
                 hasBlockedImages: $hasBlockedImages
             )

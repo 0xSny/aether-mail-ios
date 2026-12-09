@@ -63,7 +63,7 @@ struct UndoToastView: View {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(AetherTheme.border, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
         .padding(.horizontal, 16)
         .onAppear {
             progress = 1.0

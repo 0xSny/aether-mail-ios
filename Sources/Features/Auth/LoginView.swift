@@ -92,6 +92,7 @@ struct LoginView: View {
                             RoundedRectangle(cornerRadius: 20)
                                 .stroke(AetherTheme.border, lineWidth: 1)
                         )
+                        .shadow(color: Color.black.opacity(0.06), radius: 16, y: 6)
 
                         if let error = authManager.errorMessage {
                             HStack(alignment: .top, spacing: 10) {

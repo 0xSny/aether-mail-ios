@@ -6,7 +6,6 @@ struct SettingsView: View {
     @Environment(AppLockManager.self) private var lockManager
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage("appearance_mode") private var appearanceRaw: String = AppearanceMode.dark.rawValue
     @AppStorage(BackgroundSyncManager.backgroundRefreshEnabledKey) private var backgroundRefreshEnabled: Bool = true
 
     @State private var showAddAccountSheet = false
@@ -153,14 +152,6 @@ struct SettingsView: View {
                         }
                     } label: {
                         Text("清除本地缓存")
-                    }
-                }
-
-                Section("外观") {
-                    Picker("主题模式", selection: $appearanceRaw) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
                     }
                 }
 

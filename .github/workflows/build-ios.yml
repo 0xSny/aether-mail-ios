@@ -19,8 +19,8 @@ jobs:
   build-ios:
     runs-on: macos-15-intel
     env:
-      APP_VERSION: "0.3.1"
-      BUILD_NUMBER: "301"
+      APP_VERSION: "0.3.2"
+      BUILD_NUMBER: "302"
       BUNDLE_ID: "com.sny.aethermail"
       REPO_OWNER: "0xSny"
       REPO_NAME: "aether-mail-ios"
@@ -72,7 +72,7 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           PAGES_BASE="https://${REPO_OWNER}.github.io/${REPO_NAME}"
           DOWNLOAD_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${APP_VERSION}/AetherMail-${APP_VERSION}.ipa"
-          RELEASE_NOTES="Aether Mail v${APP_VERSION}：修复 Stalwart OAuth 2.0 登录问题——改用 RFC 7591 动态客户端注册（/auth/register）与 RFC 8252 点分回调 Scheme（com.sny.aethermail://oauth/callback），并保留 v0.3.0 全部原生交互与离线同步特性。"
+          RELEASE_NOTES="Aether Mail v${APP_VERSION}：全面切换纯净浅色主题（含全新浅色应用图标），并修复 Stalwart OAuth 2.0 动态注册缺少 scope 导致的登录授权失败问题。"
 
           cp Resources/icon.png pages/icon.png
           cp Resources/oauth-client.json pages/oauth-client.json
@@ -130,10 +130,10 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Aether Mail iOS 软件源</title>
             <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0b0f19; color: #e5e7eb; max-width: 680px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
-              .card { background: #121827; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 24px; }
-              code { background: #1a2236; padding: 3px 8px; border-radius: 6px; color: #38bdf8; word-break: break-all; }
-              a { color: #818cf8; }
+              body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f5f7fb; color: #111827; max-width: 680px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
+              .card { background: #ffffff; border: 1px solid rgba(0,0,0,0.07); border-radius: 16px; padding: 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.06); }
+              code { background: #eef2f8; padding: 3px 8px; border-radius: 6px; color: #4f46e5; word-break: break-all; }
+              a { color: #6366f1; }
             </style>
           </head>
           <body>
@@ -165,8 +165,8 @@ jobs:
           body: |
             Aether Mail v${{ env.APP_VERSION }} 纯原生 SwiftUI JMAP 客户端（未签名 `.ipa`）。
             - 全能签（ESign）软件源：`https://0xSny.github.io/aether-mail-ios/apps.json`
-            - 修复 Stalwart OAuth 2.0 登录报错（`client metadata documents are disabled`）：优先走 RFC 7591 `/auth/register` 动态客户端注册，并使用 RFC 8252 合规回调 `com.sny.aethermail://oauth/callback`
-            - 包含 v0.3.0 全部原生交互、离线 SQLite 缓存、附件预览、Face ID 应用锁与后台刷新通知
+            - 全面切换纯净浅色主题与全新浅色应用图标
+            - 修复 Stalwart OAuth 2.0 登录报错（`The requested scope is not allowed for this client`）：动态客户端注册时显式携带 `scope` 并更新客户端缓存版本
           files: |
             dist/AetherMail-${{ env.APP_VERSION }}.ipa
             pages/apps.json

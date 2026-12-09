@@ -4,15 +4,10 @@ import SwiftUI
 struct AetherMailApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("appearance_mode") private var appearanceRaw: String = AppearanceMode.dark.rawValue
 
     @State private var authManager = AuthManager()
     @State private var appState = AppState()
     @State private var lockManager = AppLockManager()
-
-    private var appearance: AppearanceMode {
-        AppearanceMode(rawValue: appearanceRaw) ?? .dark
-    }
 
     var body: some Scene {
         WindowGroup {
@@ -35,7 +30,7 @@ struct AetherMailApp: App {
                         .zIndex(99)
                 }
             }
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(.light)
             .tint(AetherTheme.indigo)
             .onAppear {
                 appState.bind(authManager: authManager)
